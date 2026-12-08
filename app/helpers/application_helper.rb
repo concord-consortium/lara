@@ -70,30 +70,60 @@ module ApplicationHelper
     end
   end
 
+  # The license text for activity content, shown when a project has no footer text of its own.
+  # It is the standard text that projects use in their Copyright/Attribution field (LARA-233).
   def default_footer
     <<-EOF
       <p class="footer-txt">
-        Copyright © #{Date.today.year} <a href="https://concord.org/" title="The Concord Consortium">The Concord Consortium</a>.
-        All rights reserved. This material is licensed under a
-        <a href="https://creativecommons.org/licenses/by/4.0/">
-          Creative Commons Attribution 4.0 License
-        </a>.
-        The software is licensed under
-        <a href="http://opensource.org/licenses/BSD-2-Clause">
-          Simplified BSD
-        </a>, <a href="http://opensource.org/licenses/MIT">MIT</a>
-        or <a href="http://opensource.org/licenses/Apache-2.0">Apache 2.0</a>
-        licenses. Please provide attribution to the Concord Consortium and
-        the URL <a href="http://concord.org">http://concord.org</a>.
-     </p>
+        This resource is free for non-commercial use under a
+        <a href="https://creativecommons.org/licenses/by-nc/4.0/">Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)</a>.
+        When sharing it, please credit: "Resource by the Concord Consortium, licensed under CC BY-NC 4.0."
+        Commercial use requires a separate written agreement. For more information, visit
+        <a href="https://concord.org/licensing">concord.org/licensing</a> or contact
+        <a href="mailto:licensing@concord.org">licensing@concord.org</a>.
+      </p>
     EOF
   end
 
+  # Project footer HTML comes from project admins and from imported activities, so it is
+  # cleaned before it is shown, as the Activity Player does. These lists add what the
+  # stored footers use to the Rails defaults; Rails also cleans the CSS in `style`.
+  PROJECT_FOOTER_TAGS = Rails::HTML5::SafeListSanitizer.allowed_tags + %w(center)
+  PROJECT_FOOTER_ATTRIBUTES = Rails::HTML5::SafeListSanitizer.allowed_attributes + %w(id rel style target)
+
+  # Uses the same fields as the Activity Player footer: when a project has copyright or
+  # collaborators text, that text is shown and the older `footer` field is not.
+  # The `footer-txt` class gives the text the dark color that the runtime footer styles
+  # expect. It is a div because the stored text already has its own <p> tags.
   def project_footer
     return if @page # don't display footers when running on a page.
     return default_footer unless @project
+    if @project.copyright.present? || @project.collaborators.present?
+      text = [@project.copyright, @project.collaborators].select(&:present?).map { |html| sanitize_project_footer(html) }.join("\n")
+      return %(<div class="footer-txt">#{text}</div>)
+    end
     return default_footer if @project.footer.blank?
-    return @project.footer
+    return sanitize_project_footer(@project.footer)
+  end
+
+  def sanitize_project_footer(html)
+    sanitize(html, tags: PROJECT_FOOTER_TAGS, attributes: PROJECT_FOOTER_ATTRIBUTES)
+  end
+
+  # The footer of the authoring site's own pages (the application and wide layouts).
+  def site_footer_license
+    <<-EOF.html_safe
+      Copyright © #{Date.today.year} <a href="https://concord.org/" title="The Concord Consortium">The Concord Consortium</a>.
+      Activity content is free for non-commercial use under a
+      <a href="https://creativecommons.org/licenses/by-nc/4.0/">Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)</a>.
+      Commercial use requires a separate written agreement. For more information, visit
+      <a href="https://concord.org/licensing">concord.org/licensing</a> or contact
+      <a href="mailto:licensing@concord.org">licensing@concord.org</a>.
+      The software is licensed under
+      <a href="http://opensource.org/licenses/BSD-2-Clause" title="Simplified BSD License">Simplified BSD</a>,
+      <a href="http://opensource.org/licenses/MIT" title="MIT License">MIT</a> or
+      <a href="http://opensource.org/licenses/Apache-2.0" title="Apache 2.0 License">Apache 2.0</a> licenses.
+    EOF
   end
 
   def time_to_complete(min)
