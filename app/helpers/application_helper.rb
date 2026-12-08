@@ -70,17 +70,25 @@ module ApplicationHelper
     end
   end
 
+  # License text shared by `default_footer` and `site_footer_license`, so a license change
+  # is made in one place.
+  CC_BY_NC_LICENSE_LINK_HTML =
+    '<a href="https://creativecommons.org/licenses/by-nc/4.0/">' \
+    'Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)</a>'
+  COMMERCIAL_USE_HTML =
+    'Commercial use requires a separate written agreement. For more information, visit ' \
+    '<a href="https://concord.org/licensing">concord.org/licensing</a> or contact ' \
+    '<a href="mailto:licensing@concord.org">licensing@concord.org</a>.'
+
   # The license text for activity content, shown when a project has no footer text of its own.
-  # It is the standard text that projects use in their Copyright/Attribution field (LARA-233).
+  # It is the standard text that projects use in their Copyright/Attribution field.
   def default_footer
     <<-EOF
       <p class="footer-txt">
         This resource is free for non-commercial use under a
-        <a href="https://creativecommons.org/licenses/by-nc/4.0/">Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)</a>.
+        #{CC_BY_NC_LICENSE_LINK_HTML}.
         When sharing it, please credit: "Resource by the Concord Consortium, licensed under CC BY-NC 4.0."
-        Commercial use requires a separate written agreement. For more information, visit
-        <a href="https://concord.org/licensing">concord.org/licensing</a> or contact
-        <a href="mailto:licensing@concord.org">licensing@concord.org</a>.
+        #{COMMERCIAL_USE_HTML}
       </p>
     EOF
   end
@@ -88,8 +96,8 @@ module ApplicationHelper
   # Project footer HTML comes from project admins and from imported activities, so it is
   # cleaned before it is shown, as the Activity Player does. These lists add what the
   # stored footers use to the Rails defaults; Rails also cleans the CSS in `style`.
-  PROJECT_FOOTER_TAGS = Rails::HTML5::SafeListSanitizer.allowed_tags + %w(center)
-  PROJECT_FOOTER_ATTRIBUTES = Rails::HTML5::SafeListSanitizer.allowed_attributes + %w(id rel style target)
+  PROJECT_FOOTER_TAGS = ActionView::Base.sanitized_allowed_tags + %w(center)
+  PROJECT_FOOTER_ATTRIBUTES = ActionView::Base.sanitized_allowed_attributes + %w(id rel style target)
 
   # Uses the same fields as the Activity Player footer: when a project has copyright or
   # collaborators text, that text is shown and the older `footer` field is not.
@@ -115,10 +123,8 @@ module ApplicationHelper
     <<-EOF.html_safe
       Copyright © #{Date.today.year} <a href="https://concord.org/" title="The Concord Consortium">The Concord Consortium</a>.
       Activity content is free for non-commercial use under a
-      <a href="https://creativecommons.org/licenses/by-nc/4.0/">Creative Commons Attribution-NonCommercial 4.0 International License (CC BY-NC 4.0)</a>.
-      Commercial use requires a separate written agreement. For more information, visit
-      <a href="https://concord.org/licensing">concord.org/licensing</a> or contact
-      <a href="mailto:licensing@concord.org">licensing@concord.org</a>.
+      #{CC_BY_NC_LICENSE_LINK_HTML}.
+      #{COMMERCIAL_USE_HTML}
       The software is licensed under
       <a href="http://opensource.org/licenses/BSD-2-Clause" title="Simplified BSD License">Simplified BSD</a>,
       <a href="http://opensource.org/licenses/MIT" title="MIT License">MIT</a> or

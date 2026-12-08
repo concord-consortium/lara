@@ -161,6 +161,15 @@ describe ApplicationHelper do
     end
   end
 
+  describe "shared license text" do
+    it "is the same in the default footer and the site footer" do
+      [helper.default_footer, helper.site_footer_license].each do |footer|
+        expect(footer).to include(ApplicationHelper::CC_BY_NC_LICENSE_LINK_HTML)
+        expect(footer).to include(ApplicationHelper::COMMERCIAL_USE_HTML)
+      end
+    end
+  end
+
   describe "#site_footer_license" do
     it "uses the CC BY-NC 4.0 license text and names the software licenses" do
       text = helper.site_footer_license
