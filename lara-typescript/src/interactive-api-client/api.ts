@@ -47,7 +47,12 @@ import {
   IFocusEnterMessage,
   IFocusExitMessage,
   FocusExitMode,
-  IUnlockQuestionsMessage
+  IUnlockQuestionsMessage,
+  IGuidanceTarget,
+  IGuidanceTargetsMessage,
+  IShowGuidanceStepMessage,
+  IEndGuidanceStepMessage,
+  IGuidanceStepStatusMessage
 } from "./types";
 import { getClient } from "./client";
 import { v4 as uuidv4 } from "uuid";
@@ -605,4 +610,35 @@ export const addJobUpdateListener = (listener: (job: IJobInfo) => void): void =>
 
 export const removeJobUpdateListener = (listener: (job: IJobInfo) => void): void => {
   getClient().managedState.off("jobInfoReceived", listener);
+};
+
+// Guidance API
+
+/**
+ * Declares the interactive's guidance targets: the full list each time, replacing the last one. Send it after
+ * initInteractive arrives and again whenever a target's visibility changes.
+ */
+export const setGuidanceTargets = (targets: IGuidanceTarget[]) => {
+  const message: IGuidanceTargetsMessage = { targets };
+  getClient().post("guidanceTargets", message);
+};
+
+export const addGuidanceStepListener = (listener: (step: IShowGuidanceStepMessage) => void) =>
+  getClient().addListener("showGuidanceStep", listener);
+
+export const removeGuidanceStepListener = (listener: (step: IShowGuidanceStepMessage) => void) =>
+  getClient().removeListener("showGuidanceStep", undefined, listener);
+
+export const addEndGuidanceStepListener = (listener: (message: IEndGuidanceStepMessage) => void) =>
+  getClient().addListener("endGuidanceStep", listener);
+
+export const removeEndGuidanceStepListener = (listener: (message: IEndGuidanceStepMessage) => void) =>
+  getClient().removeListener("endGuidanceStep", undefined, listener);
+
+/**
+ * Reports a step's status: "shown" once it is drawn, then "completed" or "dismissed"; or "cannotShow" with a
+ * reason instead of drawing it. "waiting" first, before "shown", says the step is accepted but will be drawn later.
+ */
+export const reportGuidanceStepStatus = (status: IGuidanceStepStatusMessage) => {
+  getClient().post("guidanceStepStatus", status);
 };

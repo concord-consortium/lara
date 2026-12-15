@@ -644,6 +644,74 @@ describe("api", () => {
       expect(mockedPhone.messages[0]).toEqual({ type: "reportItemClientReady", content: mockMetadata });
     });
   });
+
+  describe("guidance API", () => {
+    const step = {
+      stepId: "s1", targetId: "wind", title: "Wind", text: "Set the **wind**.", advance: "button" as const
+    };
+
+    it("posts the full target list, hidden targets included", () => {
+      const targets = [
+        { id: "wind", label: "Wind speed", visible: true },
+        { id: "zones", label: "Zones", visible: false }
+      ];
+      api.setGuidanceTargets(targets);
+      expect(mockedPhone.messages).toEqual([{ type: "guidanceTargets", content: { targets } }]);
+    });
+
+    it("delivers a step to every listener and removes only the listener it is given", () => {
+      const first = jest.fn();
+      const second = jest.fn();
+      api.addGuidanceStepListener(first);
+      api.addGuidanceStepListener(second);
+      mockedPhone.fakeServerMessage({ type: "showGuidanceStep", content: { ...step } });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(first).toHaveBeenCalledWith(step);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledWith(step);
+
+      api.removeGuidanceStepListener(first);
+      mockedPhone.fakeServerMessage({ type: "showGuidanceStep", content: { ...step, stepId: "s2" } });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(2);
+      expect(second).toHaveBeenLastCalledWith({ ...step, stepId: "s2" });
+    });
+
+    it("delivers endGuidanceStep only to end-step listeners", () => {
+      const stepListener = jest.fn();
+      const endListener = jest.fn();
+      const otherEndListener = jest.fn();
+      api.addGuidanceStepListener(stepListener);
+      api.addEndGuidanceStepListener(endListener);
+      api.addEndGuidanceStepListener(otherEndListener);
+      mockedPhone.fakeServerMessage({ type: "endGuidanceStep", content: { stepId: "s1" } });
+      expect(endListener).toHaveBeenCalledTimes(1);
+      expect(endListener).toHaveBeenCalledWith({ stepId: "s1" });
+      expect(otherEndListener).toHaveBeenCalledTimes(1);
+      expect(stepListener).not.toHaveBeenCalled();
+
+      api.removeEndGuidanceStepListener(endListener);
+      mockedPhone.fakeServerMessage({ type: "endGuidanceStep", content: { stepId: "s2" } });
+      expect(endListener).toHaveBeenCalledTimes(1);
+      expect(otherEndListener).toHaveBeenCalledTimes(2);
+      expect(otherEndListener).toHaveBeenLastCalledWith({ stepId: "s2" });
+    });
+
+    it("reports each step status", () => {
+      api.reportGuidanceStepStatus({ stepId: "s1", status: "waiting" });
+      api.reportGuidanceStepStatus({ stepId: "s1", status: "shown" });
+      api.reportGuidanceStepStatus({ stepId: "s1", status: "completed" });
+      api.reportGuidanceStepStatus({ stepId: "s2", status: "dismissed", reason: "replaced" });
+      api.reportGuidanceStepStatus({ stepId: "s3", status: "cannotShow", reason: "locked" });
+      expect(mockedPhone.messages).toEqual([
+        { type: "guidanceStepStatus", content: { stepId: "s1", status: "waiting" } },
+        { type: "guidanceStepStatus", content: { stepId: "s1", status: "shown" } },
+        { type: "guidanceStepStatus", content: { stepId: "s1", status: "completed" } },
+        { type: "guidanceStepStatus", content: { stepId: "s2", status: "dismissed", reason: "replaced" } },
+        { type: "guidanceStepStatus", content: { stepId: "s3", status: "cannotShow", reason: "locked" } }
+      ]);
+    });
+  });
 });
 
 // helpers
