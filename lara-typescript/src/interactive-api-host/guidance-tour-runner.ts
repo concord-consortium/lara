@@ -93,6 +93,9 @@ export class GuidanceTourRunner {
     for (let index = 0; index < count; index++) {
       const step = tour.steps[index];
       const position: IGuidanceTourPosition = { tourId: tour.tourId, index, count };
+      if (run.canceled) {
+        return { status: "canceled", index };
+      }
       const permitted = await this.permitted(step, position, run);
       if (run.canceled) {
         return { status: "canceled", index };

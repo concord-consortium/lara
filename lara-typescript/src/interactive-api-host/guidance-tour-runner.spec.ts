@@ -416,6 +416,31 @@ describe("GuidanceTourRunner", () => {
       await failsAtStepOne((step, position) => position.index === 1 ? Promise.reject(new Error("no")) : true);
     });
 
+    it("is not called for a tour canceled before its first step", async () => {
+      const checked: string[] = [];
+      let runner: GuidanceTourRunner;
+      const beforeStep: GuidanceTourStepCheck = (step, position) => {
+        checked.push(position.tourId);
+        return position.tourId === "second" ? new Promise<boolean>(() => undefined) : true;
+      };
+      const draw = (step: IGuidanceTourStep, position: IGuidanceTourPosition): IHostGuidanceStep => {
+        const end = () => {
+          if (position.tourId === "first") {
+            runner.start({ tourId: "nested", steps: [hostStep] });
+          }
+        };
+        return { finished: new Promise<GuidanceStepEnd>(() => undefined), end };
+      };
+      runner = new GuidanceTourRunner(manager, { showHostStep: draw, beforeStep });
+      runner.start({ tourId: "first", steps: [hostStep] });
+      await flush();
+      const second = track(runner.start({ tourId: "second", steps: [hostStep] }));
+      await flush();
+      expect(second).toHaveBeenCalledWith({ status: "canceled", index: 0 });
+      expect(checked).toEqual(["first", "nested"]);
+      runner.cancel();
+    });
+
     it("resolves canceled at once when canceled while a check never settles", async () => {
       const runner = new GuidanceTourRunner(manager, { beforeStep: () => new Promise<boolean>(() => undefined) });
       const end = runner.start(threeSteps);
