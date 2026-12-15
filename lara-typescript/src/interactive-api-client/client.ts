@@ -6,6 +6,7 @@ import { ClientMessage, ICustomMessageHandler, ICustomMessagesHandledMap, IInitI
          ServerMessage, ITextDecorationHandler, ITextDecorationInfo, IGetReportItemAnswerHandler,
          IGetInteractiveState, OnUnloadFunction, IJobInfoMessage } from "./types";
 import { postDecoratedContentEvent } from "../interactive-api-client";
+import { AiReplyRouter } from "./ai-replies";
 import { inIframe } from "./in-frame";
 import { ManagedState } from "./managed-state";
 import { PubSubChannel } from "./pubsub";
@@ -49,6 +50,9 @@ export class Client {
   public phone: iframePhone.IFrameEndpoint = iframePhone.getIFrameEndpoint();
   public managedState = new ManagedState();
   public customMessagesHandled: ICustomMessagesHandledMap;
+  public aiReplies = new AiReplyRouter();
+  // The cancel functions of aiAction requests still being handled, by hostRequestId.
+  public aiActionCancels = new Map<string, () => void>();
 
   private listeners: IListenerMap = {};
   private requestId = 1;

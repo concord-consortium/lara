@@ -16,8 +16,9 @@ import {
   IAttachmentUrlResponse
 } from "./types";
 
+const inIframe = jest.fn(() => true);
 jest.mock("./in-frame", () => ({
-  inIframe: () => true
+  inIframe: () => inIframe()
 }));
 
 jest.mock("iframe-phone", () => {
@@ -710,6 +711,267 @@ describe("api", () => {
         { type: "guidanceStepStatus", content: { stepId: "s2", status: "dismissed", reason: "replaced" } },
         { type: "guidanceStepStatus", content: { stepId: "s3", status: "cannotShow", reason: "locked" } }
       ]);
+    });
+  });
+
+  describe("AI API", () => {
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+    };
+    const fakeInit = (content: Record<string, any>) => {
+      mockedPhone.fakeServerMessage({ type: "initInteractive", content });
+    };
+    const runtimeWithAi = { mode: "runtime", hostFeatures: { aiConversation: { version: "1.0.0" } } };
+    const postedOfType = (type: string) => mockedPhone.messages.filter(m => m.type === type);
+    const turnOptions = {
+      text: "Why?", targetId: "help-button", replyTo: "interactive" as const, context: { wind: 3 }
+    };
+    const startAndAnswer = async (options: api.StartAiTurnOptions, answer: Record<string, any>) => {
+      const promise = api.startAiTurn(options);
+      await flush();
+      const posted = postedOfType("startAiTurn");
+      const requestId = posted[posted.length - 1].content.requestId;
+      mockedPhone.fakeServerMessage({ type: "aiTurnStarted", content: { requestId, ...answer } });
+      return promise;
+    };
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("resolves unavailable at once outside an iframe, posting nothing", async () => {
+      inIframe.mockReturnValueOnce(false);
+      await expect(api.startAiTurn(turnOptions)).resolves.toEqual({ error: "unavailable" });
+      expect(mockedPhone.messages).toEqual([]);
+    });
+
+    it("resolves unavailable at once without the host feature or outside runtime, posting nothing", async () => {
+      const inits = [
+        { mode: "runtime", hostFeatures: { questionGating: { version: "1.0.0" } } },
+        { mode: "runtime" },
+        { mode: "authoring", hostFeatures: { aiConversation: { version: "1.0.0" } } }
+      ];
+      for (const init of inits) {
+        mockedPhone.reset();
+        getClient();
+        jest.useFakeTimers();
+        fakeInit(init);
+        const result = jest.fn();
+        api.startAiTurn(turnOptions).then(result);
+        await flush();
+        expect(result).toHaveBeenCalledWith({ error: "unavailable" });
+        expect(postedOfType("startAiTurn")).toEqual([]);
+        jest.useRealTimers();
+      }
+    });
+
+    it("posts startAiTurn and resolves with the host's turnId", async () => {
+      fakeInit(runtimeWithAi);
+      const promise = api.startAiTurn(turnOptions);
+      await flush();
+      const posted = postedOfType("startAiTurn");
+      expect(posted).toHaveLength(1);
+      const { requestId, ...rest } = posted[0].content;
+      expect(typeof requestId).toBe("number");
+      expect(rest).toEqual(turnOptions);
+
+      const result = jest.fn();
+      promise.then(result);
+      mockedPhone.fakeServerMessage({ type: "aiTurnStarted", content: { requestId: requestId + 1, turnId: "other" } });
+      await flush();
+      expect(result).not.toHaveBeenCalled();
+
+      mockedPhone.fakeServerMessage({ type: "aiTurnStarted", content: { requestId, turnId: "t1" } });
+      await expect(promise).resolves.toEqual({ turnId: "t1" });
+    });
+
+    it("resolves unavailable after the timeout and ignores a late answer", async () => {
+      jest.useFakeTimers();
+      fakeInit(runtimeWithAi);
+      const result = jest.fn();
+      api.startAiTurn(turnOptions, 1000).then(result);
+      await flush();
+      const requestId = postedOfType("startAiTurn")[0].content.requestId;
+      expect(mockedPhone.listenerMessages).toContain("aiTurnStarted");
+
+      jest.advanceTimersByTime(1000);
+      await flush();
+      expect(result).toHaveBeenCalledWith({ error: "unavailable" });
+      expect(mockedPhone.listenerMessages).not.toContain("aiTurnStarted");
+
+      expect(() => mockedPhone.fakeServerMessage({ type: "aiTurnStarted", content: { requestId, turnId: "late" } }))
+        .not.toThrow();
+      await flush();
+      expect(result).toHaveBeenCalledTimes(1);
+    });
+
+    it("delivers replies only for the client's own interactive turns, once each", async () => {
+      fakeInit(runtimeWithAi);
+      const first = jest.fn();
+      const second = jest.fn();
+      api.addAiReplyListener(first);
+      api.addAiReplyListener(second);
+      await startAndAnswer(turnOptions, { turnId: "t1" });
+      await startAndAnswer({ ...turnOptions, replyTo: "chat" }, { turnId: "c1" });
+
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Because." } });
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Again." } });
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t2", text: "Not mine." } });
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "c1", text: "In chat." } });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(first).toHaveBeenCalledWith({ turnId: "t1", text: "Because." });
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledWith({ turnId: "t1", text: "Because." });
+    });
+
+    it("delivers a no-reply outcome like a reply with text", async () => {
+      fakeInit(runtimeWithAi);
+      const listener = jest.fn();
+      api.addAiReplyListener(listener);
+      await startAndAnswer(turnOptions, { turnId: "t1" });
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", noReply: true } });
+      expect(listener).toHaveBeenCalledWith({ turnId: "t1", noReply: true });
+    });
+
+    it("removes the phone listener with the last reply listener and adds it again", () => {
+      const listener = jest.fn();
+      api.addAiReplyListener(listener);
+      expect(mockedPhone.listenerMessages).toContain("aiReply");
+      api.removeAiReplyListener(listener);
+      expect(mockedPhone.listenerMessages).not.toContain("aiReply");
+      api.addAiReplyListener(listener);
+      expect(mockedPhone.listenerMessages).toContain("aiReply");
+    });
+
+    it("keeps delivering to the other listeners when one of several is removed", async () => {
+      fakeInit(runtimeWithAi);
+      const removed = jest.fn();
+      const kept = jest.fn();
+      api.addAiReplyListener(removed);
+      api.addAiReplyListener(kept);
+      api.removeAiReplyListener(removed);
+      expect(mockedPhone.listenerMessages).toContain("aiReply");
+      await startAndAnswer(turnOptions, { turnId: "t1" });
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Because." } });
+      expect(kept).toHaveBeenCalledWith({ turnId: "t1", text: "Because." });
+      expect(removed).not.toHaveBeenCalled();
+    });
+
+    it("answers getAiContext from a sync or async handler, and stops when the handler is removed", async () => {
+      api.setAiContextHandler(() => ({ wind: 3 }));
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h1" } });
+      await flush();
+      api.setAiContextHandler(async () => ({ wind: 4 }));
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h2" } });
+      await flush();
+      api.setAiContextHandler();
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h3" } });
+      await flush();
+      expect(postedOfType("aiContext")).toEqual([
+        { type: "aiContext", content: { context: { wind: 3 }, hostRequestId: "h1" } },
+        { type: "aiContext", content: { context: { wind: 4 }, hostRequestId: "h2" } }
+      ]);
+    });
+
+    it("sends no context answer when the handler throws or rejects", async () => {
+      api.setAiContextHandler(() => { throw new Error("broken"); });
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h1" } });
+      await flush();
+      api.setAiContextHandler(() => Promise.reject(new Error("broken")));
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h2" } });
+      await flush();
+      expect(postedOfType("aiContext")).toEqual([]);
+    });
+
+    it("answers aiAction with the handler's result, or failed when it throws", async () => {
+      const handler = jest.fn(() => ({ status: "applied" as const, changes: [{ field: "wind", from: 1, to: 3 }] }));
+      api.setAiActionHandler(handler);
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: { speed: 3 }, turnId: "t1" }
+      });
+      await flush();
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect((handler.mock.calls[0] as any[])[0]).toEqual({ name: "setWind", parameters: { speed: 3 }, turnId: "t1" });
+
+      api.setAiActionHandler(() => { throw new Error("no wind"); });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h2", name: "setWind", parameters: {} }
+      });
+      await flush();
+      // tslint:disable-next-line:no-string-throw
+      api.setAiActionHandler(() => { throw "no rain"; });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h3", name: "setWind", parameters: {} }
+      });
+      await flush();
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult",
+          content: { status: "applied", changes: [{ field: "wind", from: 1, to: 3 }], hostRequestId: "h1" } },
+        { type: "aiActionResult", content: { status: "failed", reason: "no wind", hostRequestId: "h2" } },
+        { type: "aiActionResult", content: { status: "failed", reason: "no rain", hostRequestId: "h3" } }
+      ]);
+    });
+
+    it("trips a pending action's cancellation and never sends its result", async () => {
+      let finish: (result: api.AiActionResult) => void = () => undefined;
+      const cancellations: api.IAiActionCancellation[] = [];
+      const onCancel = jest.fn();
+      api.setAiActionHandler((request, cancellation) => {
+        cancellations.push(cancellation);
+        if (request.name === "quick") {
+          return { status: "declined" };
+        }
+        cancellation.onCancel(onCancel);
+        return new Promise(resolve => finish = resolve);
+      });
+
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h0", name: "quick", parameters: {} }
+      });
+      await flush();
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "slow", parameters: {} }
+      });
+      await flush();
+      mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "unknown" } });
+      mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h0" } });
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(cancellations[0].canceled).toBe(false);
+
+      mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h1" } });
+      expect(cancellations[1].canceled).toBe(true);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      const late = jest.fn();
+      cancellations[1].onCancel(late);
+      expect(late).toHaveBeenCalledTimes(1);
+
+      finish({ status: "applied", changes: [] });
+      await flush();
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult", content: { status: "declined", hostRequestId: "h0" } }
+      ]);
+    });
+
+    it("posts actions and context with no hostRequestId, and run only when given", () => {
+      const actions = [{ name: "setWind", label: "Set wind", parameters: { type: "object" } }];
+      api.setAiActions(actions);
+      api.setAiContext({ wind: 3 });
+      api.setAiContext({ wind: 3 }, { state: "running", runId: "r1" });
+      expect(mockedPhone.messages).toEqual([
+        { type: "aiActions", content: { actions } },
+        { type: "aiContext", content: { context: { wind: 3 } } },
+        { type: "aiContext", content: { context: { wind: 3 }, run: { state: "running", runId: "r1" } } }
+      ]);
+      expect("run" in mockedPhone.messages[1].content).toBe(false);
+    });
+
+    it("reports whether a reply was shown", () => {
+      api.reportAiReplyStatus("t1", false);
+      expect(mockedPhone.messages).toEqual([{ type: "aiReplyStatus", content: { turnId: "t1", shown: false } }]);
     });
   });
 });

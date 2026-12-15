@@ -52,9 +52,23 @@ import {
   IGuidanceTargetsMessage,
   IShowGuidanceStepMessage,
   IEndGuidanceStepMessage,
-  IGuidanceStepStatusMessage
+  IGuidanceStepStatusMessage,
+  JsonObject,
+  IAiActionDeclaration,
+  IAiActionsMessage,
+  IAiRunState,
+  IAiContextMessage,
+  IGetAiContextMessage,
+  IStartAiTurnRequest,
+  IAiTurnStartedResponse,
+  IAiReplyStatusMessage,
+  IAiActionRequest,
+  IAiActionResultMessage,
+  ICancelAiActionMessage
 } from "./types";
 import { getClient } from "./client";
+import { inIframe } from "./in-frame";
+import { AiReplyListener } from "./ai-replies";
 import { v4 as uuidv4 } from "uuid";
 import { PubSubChannel } from "./pubsub";
 
@@ -641,4 +655,188 @@ export const removeEndGuidanceStepListener = (listener: (message: IEndGuidanceSt
  */
 export const reportGuidanceStepStatus = (status: IGuidanceStepStatusMessage) => {
   getClient().post("guidanceStepStatus", status);
+};
+
+// AI API
+
+export const setAiActions = (actions: IAiActionDeclaration[]) => {
+  const message: IAiActionsMessage = { actions };
+  getClient().post("aiActions", message);
+};
+
+/**
+ * Pushes the interactive's context, replacing what the host last received. An interactive with simulation runs
+ * passes its run state on each run change; the host keeps the last one it was given, so later pushes may leave it out.
+ */
+export const setAiContext = (context: JsonObject, run?: IAiRunState) => {
+  const message: IAiContextMessage = run ? { context, run } : { context };
+  getClient().post("aiContext", message);
+};
+
+export type AiContextHandler = () => JsonObject | Promise<JsonObject>;
+
+/**
+ * Answers the host's getAiContext requests with the handler's snapshot. Pass nothing to stop answering. A handler
+ * that throws sends no answer, and the host's request times out.
+ */
+export const setAiContextHandler = (handler?: AiContextHandler) => {
+  const client = getClient();
+  client.removeListener("getAiContext");
+  if (handler) {
+    client.addListener("getAiContext", async (request: IGetAiContextMessage) => {
+      let context: JsonObject;
+      try {
+        context = await handler();
+      } catch {
+        return;
+      }
+      const response: IAiContextMessage = { context, hostRequestId: request.hostRequestId };
+      client.post("aiContext", response);
+    });
+  }
+};
+
+export type StartAiTurnOptions = Omit<IStartAiTurnRequest, "requestId">;
+export type AiTurnStartedResult = Omit<IAiTurnStartedResponse, "requestId">;
+export const defaultAiTurnTimeout = 10000; // ms; covers the host writing the turn, not the reply
+
+/**
+ * Starts a turn in the student's conversation. Always resolves, never rejects: with a turnId when the host
+ * accepted the turn, otherwise with an error. "unavailable" comes back at once outside an iframe, outside runtime
+ * mode, or when the host does not advertise hostFeatures.aiConversation, and after timeoutMs with no answer.
+ */
+export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTurnTimeout) => {
+  const unavailable: AiTurnStartedResult = { error: "unavailable" };
+  if (!inIframe()) {
+    return Promise.resolve(unavailable);
+  }
+  const client = getClient();
+  return new Promise<AiTurnStartedResult>(resolve => {
+    let settled = false;
+    let requestId: number | undefined;
+    const settle = (result: AiTurnStartedResult) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      }
+    };
+    const timer = setTimeout(() => {
+      if (requestId !== undefined) {
+        client.removeListener("aiTurnStarted", requestId);
+      }
+      settle(unavailable);
+    }, timeoutMs);
+    getInitInteractiveMessage().then(initMessage => {
+      if (settled) {
+        return;
+      }
+      if (initMessage?.mode !== "runtime" || !initMessage.hostFeatures?.aiConversation) {
+        settle(unavailable);
+        return;
+      }
+      requestId = client.getNextRequestId();
+      client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
+        if (response.turnId && options.replyTo === "interactive") {
+          client.aiReplies.expect(response.turnId);
+        }
+        settle(response);
+      }, requestId);
+      const request: IStartAiTurnRequest = { ...options, requestId };
+      client.post("startAiTurn", request);
+    });
+  });
+};
+
+export const addAiReplyListener = (listener: AiReplyListener) => {
+  const client = getClient();
+  if (!client.aiReplies.hasListeners) {
+    client.addListener("aiReply", client.aiReplies.deliver);
+  }
+  client.aiReplies.add(listener);
+};
+
+export const removeAiReplyListener = (listener: AiReplyListener) => {
+  const client = getClient();
+  client.aiReplies.remove(listener);
+  if (!client.aiReplies.hasListeners) {
+    client.removeListener("aiReply", undefined, client.aiReplies.deliver);
+  }
+};
+
+/** After an aiReply that carried text, tells the host whether the student was shown it. */
+export const reportAiReplyStatus = (turnId: string, shown: boolean) => {
+  const message: IAiReplyStatusMessage = { turnId, shown };
+  getClient().post("aiReplyStatus", message);
+};
+
+export type AiActionResult = Omit<IAiActionResultMessage, "hostRequestId">;
+
+/** Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. */
+export interface IAiActionCancellation {
+  readonly canceled: boolean;
+  onCancel: (listener: () => void) => void;
+}
+
+export type AiActionHandler = (
+  request: Omit<IAiActionRequest, "hostRequestId">, cancellation: IAiActionCancellation
+) => AiActionResult | Promise<AiActionResult>;
+
+const createCancellation = () => {
+  let canceled = false;
+  const listeners: Array<() => void> = [];
+  const cancellation: IAiActionCancellation = {
+    get canceled() {
+      return canceled;
+    },
+    onCancel: (listener: () => void) => {
+      if (canceled) {
+        listener();
+      } else {
+        listeners.push(listener);
+      }
+    }
+  };
+  const cancel = () => {
+    if (!canceled) {
+      canceled = true;
+      listeners.forEach(listener => listener());
+    }
+  };
+  return { cancellation, cancel };
+};
+
+/**
+ * Answers the host's aiAction requests. The handler confirms with the student, applies the change, logs it and
+ * returns what changed; a handler that throws answers "failed" with the error's message. A request the host
+ * withdraws with cancelAiAction trips the handler's cancellation, and its result is never sent. Pass nothing to stop.
+ */
+export const setAiActionHandler = (handler?: AiActionHandler) => {
+  const client = getClient();
+  client.removeListener("aiAction");
+  client.removeListener("cancelAiAction");
+  if (!handler) {
+    return;
+  }
+  client.addListener("cancelAiAction", ({ hostRequestId }: ICancelAiActionMessage) => {
+    const cancel = client.aiActionCancels.get(hostRequestId);
+    client.aiActionCancels.delete(hostRequestId);
+    cancel?.();
+  });
+  client.addListener("aiAction", async ({ hostRequestId, ...request }: IAiActionRequest) => {
+    const { cancellation, cancel } = createCancellation();
+    client.aiActionCancels.set(hostRequestId, cancel);
+    let result: AiActionResult;
+    try {
+      result = await handler(request, cancellation);
+    } catch (e) {
+      result = { status: "failed", reason: e instanceof Error ? e.message : String(e) };
+    }
+    client.aiActionCancels.delete(hostRequestId);
+    if (cancellation.canceled) {
+      return;
+    }
+    const response: IAiActionResultMessage = { ...result, hostRequestId };
+    client.post("aiActionResult", response);
+  });
 };
