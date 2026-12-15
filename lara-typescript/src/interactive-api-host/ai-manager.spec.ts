@@ -51,9 +51,9 @@ describe("AiManager", () => {
     jest.useRealTimers();
   });
 
-  it("registers exactly the four AI messages", () => {
+  it("registers exactly the five AI messages", () => {
     manager.addInteractive("a", phone);
-    expect(phone.listenerNames).toEqual(["aiActionResult", "aiActions", "aiContext", "startAiTurn"]);
+    expect(phone.listenerNames).toEqual(["aiActionResult", "aiActions", "aiContext", "aiReplyStatus", "startAiTurn"]);
   });
 
   it("uses the default timeouts when none are given", async () => {
@@ -197,6 +197,17 @@ describe("AiManager", () => {
       manager.addInteractive("a", phone);
       await expect(result).resolves.toEqual({ status: "gone" });
       expect(phone.postsOf("getAiContext")).toHaveLength(1);
+    });
+
+    it("resolves ok with the interactive's current run", async () => {
+      ready();
+      phone.fakeMessage("aiContext", { context: { wind: 1 }, run: { state: "running", runId: "r1" } });
+      const result = manager.requestContext("a");
+      const hostRequestId = phone.postsOf("getAiContext")[0].content.hostRequestId;
+      phone.fakeMessage("aiContext", { context: { wind: 3 }, hostRequestId });
+      await expect(result).resolves.toEqual({
+        status: "ok", context: { wind: 3 }, run: { state: "running", runId: "r1" }
+      });
     });
 
     it("resolves timeout with no answer", async () => {
@@ -344,6 +355,14 @@ describe("AiManager", () => {
       expect(await startTurn()).toEqual([{ requestId: 7, error: "failed", message: "down" }]);
     });
 
+    it("passes the turn's targetId to the handler as sent", async () => {
+      const onTurnRequest = jest.fn(() => ({ turnId: "t1" }));
+      manager = new AiManager({ onTurnRequest });
+      ready();
+      await startTurn({ targetId: "hazbot-help-button" });
+      expect((onTurnRequest.mock.calls[0] as any[])[1].targetId).toBe("hazbot-help-button");
+    });
+
     it("gives an invalid startAiTurn no answer", async () => {
       const onTurnRequest = jest.fn(() => ({ turnId: "t1" }));
       manager = new AiManager({ onTurnRequest });
@@ -382,6 +401,13 @@ describe("AiManager", () => {
       expect(manager.sendReply("t1", { text: "Because." })).toBe(true);
       expect(manager.sendReply("t1", { text: "Again." })).toBe(false);
       expect(phone.postsOf("aiReply")).toEqual([{ message: "aiReply", content: { turnId: "t1", text: "Because." } }]);
+    });
+
+    it("sends a noReply reply", async () => {
+      accepting();
+      await startTurn();
+      expect(manager.sendReply("t1", { noReply: true })).toBe(true);
+      expect(phone.postsOf("aiReply")).toEqual([{ message: "aiReply", content: { turnId: "t1", noReply: true } }]);
     });
 
     it("sends an error reply", async () => {
@@ -433,6 +459,110 @@ describe("AiManager", () => {
       expect(phone.posts.filter(p => p.message === "aiTurnStarted" || p.message === "aiReply").map(p => p.message))
         .toEqual(["aiTurnStarted", "aiReply"]);
       expect(phone.postsOf("aiReply")[0].content).toEqual({ turnId: "t1", text: "Later." });
+    });
+  });
+
+  describe("run state", () => {
+    let onRunChange: jest.Mock;
+    beforeEach(() => {
+      onRunChange = jest.fn();
+      manager = new AiManager({ onRunChange, onContextChange });
+      ready();
+    });
+
+    it("stores a pushed run and keeps it through a push without one", () => {
+      const run = { state: "running", runId: "r1" };
+      phone.fakeMessage("aiContext", { context: { wind: 1 }, run });
+      expect(manager.getRun("a")).toEqual(run);
+      expect(onRunChange).toHaveBeenCalledWith("a", run);
+      phone.fakeMessage("aiContext", { context: { wind: 2 } });
+      expect(manager.getRun("a")).toEqual(run);
+      expect(manager.getContext("a")).toEqual({ wind: 2 });
+      expect(onRunChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops a push whose run has an unknown state whole", () => {
+      const run = { state: "running", runId: "r1" };
+      phone.fakeMessage("aiContext", { context: { wind: 1 }, run });
+      onContextChange.mockClear();
+      phone.fakeMessage("aiContext", { context: { wind: 2 }, run: { state: "stopped", runId: "r1" } });
+      expect(manager.getRun("a")).toEqual(run);
+      expect(manager.getContext("a")).toEqual({ wind: 1 });
+      expect(onRunChange).toHaveBeenCalledTimes(1);
+      expect(onContextChange).not.toHaveBeenCalled();
+    });
+
+    it("clears the run and reports undefined on a reload and on removeInteractive", () => {
+      phone.fakeMessage("aiContext", { context: {}, run: { state: "idle" } });
+      manager.addInteractive("a", phone);
+      expect(manager.getRun("a")).toBeUndefined();
+      expect(onRunChange).toHaveBeenLastCalledWith("a", undefined);
+
+      phone.fakeMessage("aiContext", { context: {}, run: { state: "paused", runId: "r2" } });
+      onRunChange.mockClear();
+      manager.removeInteractive("a");
+      expect(manager.getRun("a")).toBeUndefined();
+      expect(onRunChange).toHaveBeenCalledWith("a", undefined);
+    });
+
+    it("reports nothing on a reload when no run was pushed", () => {
+      manager.addInteractive("a", phone);
+      manager.removeInteractive("a");
+      expect(onRunChange).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reply status", () => {
+    let onReplyStatus: jest.Mock;
+    let nextTurn: number;
+    beforeEach(() => {
+      onReplyStatus = jest.fn();
+      nextTurn = 1;
+      manager = new AiManager({ onReplyStatus, onTurnRequest: () => ({ turnId: `t${nextTurn++}` }) });
+      ready();
+    });
+    const startTurn = async (p = phone) => {
+      p.fakeMessage("startAiTurn", turn(7));
+      await flush();
+    };
+
+    it("passes on the status of a reply sent with text, once", async () => {
+      await startTurn();
+      manager.sendReply("t1", { text: "Because." });
+      phone.fakeMessage("aiReplyStatus", { turnId: "t1", shown: "yes" });
+      phone.fakeMessage("aiReplyStatus", { turnId: "t1", shown: true });
+      phone.fakeMessage("aiReplyStatus", { turnId: "t1", shown: false });
+      expect(onReplyStatus).toHaveBeenCalledTimes(1);
+      expect(onReplyStatus).toHaveBeenCalledWith("a", { turnId: "t1", shown: true });
+    });
+
+    it("ignores a status for a noReply turn, an error reply, an unsent reply and an unknown turn", async () => {
+      await startTurn();
+      await startTurn();
+      await startTurn();
+      manager.sendReply("t1", { noReply: true });
+      manager.sendReply("t2", { error: "failed" });
+      ["t1", "t2", "t3", "unknown"].forEach(turnId => phone.fakeMessage("aiReplyStatus", { turnId, shown: true }));
+      expect(onReplyStatus).not.toHaveBeenCalled();
+    });
+
+    it("ignores a status from another interactive", async () => {
+      const phoneB = new MockPhone();
+      ready("b", phoneB);
+      await startTurn();
+      manager.sendReply("t1", { text: "Because." });
+      phoneB.fakeMessage("aiReplyStatus", { turnId: "t1", shown: true });
+      expect(onReplyStatus).not.toHaveBeenCalled();
+      phone.fakeMessage("aiReplyStatus", { turnId: "t1", shown: true });
+      expect(onReplyStatus).toHaveBeenCalledWith("a", { turnId: "t1", shown: true });
+    });
+
+    it("ignores a status after a reload", async () => {
+      await startTurn();
+      manager.sendReply("t1", { text: "Because." });
+      manager.addInteractive("a", phone);
+      phone.fakeMessage("aiReplyStatus", { turnId: "t1", shown: true });
+      expect(onReplyStatus).not.toHaveBeenCalled();
     });
   });
 });
