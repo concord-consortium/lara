@@ -72,15 +72,6 @@ export class AiManager {
     }
     const generation = this.nextGeneration++;
     this.interactives.set(interactiveId, { phone, generation, supported: false, actions: [] });
-    if (previous?.actions.length) {
-      this.options.onActionsChange?.(interactiveId, []);
-    }
-    if (previous?.context) {
-      this.options.onContextChange?.(interactiveId, undefined);
-    }
-    if (previous?.run) {
-      this.options.onRunChange?.(interactiveId, undefined);
-    }
     phone.addListener("aiActions", (content?: unknown) => this.handleActions(interactiveId, content));
     phone.addListener("aiContext", (content?: unknown) => this.handleContext(interactiveId, content));
     phone.addListener("startAiTurn", (content?: unknown) => this.handleTurn(interactiveId, generation, content));
@@ -97,6 +88,16 @@ export class AiManager {
       }
     });
     phone.addListener("aiReplyStatus", (content?: unknown) => this.handleReplyStatus(interactiveId, content));
+    // Last, so a callback that removes the interactive also takes these listeners away.
+    if (previous?.actions.length) {
+      this.options.onActionsChange?.(interactiveId, []);
+    }
+    if (previous?.context) {
+      this.options.onContextChange?.(interactiveId, undefined);
+    }
+    if (previous?.run) {
+      this.options.onRunChange?.(interactiveId, undefined);
+    }
   }
 
   public removeInteractive(interactiveId: string) {
@@ -234,6 +235,9 @@ export class AiManager {
     }
     entry.context = content.context;
     this.options.onContextChange?.(interactiveId, content.context);
+    if (this.interactives.get(interactiveId) !== entry) {
+      return;
+    }
     // The run is kept until the next one, so a push without it leaves it as it was.
     if (content.run) {
       entry.run = content.run;

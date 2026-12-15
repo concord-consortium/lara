@@ -64,6 +64,15 @@ describe("GuidanceManager", () => {
     expect(phone.listenerNames).toEqual([]);
   });
 
+  it("registers no listeners when onTargetsChange removes the interactive during a reload", () => {
+    manager = new GuidanceManager({
+      onTargetsChange: (id, targets) => targets.length === 0 && manager.removeInteractive(id)
+    });
+    ready();
+    manager.addInteractive("a", phone);
+    expect(phone.listenerNames).toEqual([]);
+  });
+
   it("registers exactly the two guidance listeners", () => {
     manager.addInteractive("a", phone);
     expect(phone.listenerNames).toEqual(["guidanceStepStatus", "guidanceTargets"]);

@@ -2,6 +2,21 @@ import { IAiReplyMessage } from "../interactive-api-shared/types";
 
 export type AiReplyListener = (reply: IAiReplyMessage) => void;
 
+/** Calls every callback even when one throws, then rethrows the first error. */
+export const callEach = <T extends any[]>(callbacks: Array<(...args: T) => void>, ...args: T) => {
+  let failure: { error: unknown } | undefined;
+  callbacks.forEach(callback => {
+    try {
+      callback(...args);
+    } catch (error) {
+      failure = failure || { error };
+    }
+  });
+  if (failure) {
+    throw failure.error;
+  }
+};
+
 /**
  * Delivers aiReply messages only for turns this client started with replyTo "interactive" and was given a turnId
  * for, once each. Replies for other turns (one the client timed out on, or one from before a reload) are dropped.
@@ -37,6 +52,6 @@ export class AiReplyRouter {
       return;
     }
     this.turnIds.delete(reply.turnId);
-    this.listeners.forEach(listener => listener(reply));
+    callEach(this.listeners, reply);
   }
 }

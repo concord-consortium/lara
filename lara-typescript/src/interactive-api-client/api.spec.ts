@@ -1040,6 +1040,155 @@ describe("api", () => {
       expect("run" in mockedPhone.messages[1].content).toBe(false);
     });
 
+    const failPostsOf = (type: string) => {
+      const post = mockedPhone.post.bind(mockedPhone);
+      return jest.spyOn(mockedPhone, "post").mockImplementation((message: any, content?: any) => {
+        if (message === type) {
+          throw new Error("could not be cloned");
+        }
+        post(message, content);
+      });
+    };
+    const catchRejections = () => {
+      const rejections: unknown[] = [];
+      const onRejection = (reason: unknown) => rejections.push(reason);
+      process.on("unhandledRejection", onRejection);
+      return { rejections, stop: () => process.off("unhandledRejection", onRejection) };
+    };
+    const waitForRejections = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    it("settles a turn as failed when it cannot be posted, without breaking initInteractive", async () => {
+      const failing = failPostsOf("startAiTurn");
+      const result = jest.fn();
+      api.startAiTurn(turnOptions).then(result);
+      const otherInitListener = jest.fn();
+      getClient().managedState.on("initInteractive", otherInitListener);
+      expect(() => fakeInit(runtimeWithAi)).not.toThrow();
+      await flush();
+      expect(otherInitListener).toHaveBeenCalled();
+      expect(result).toHaveBeenCalledWith({ error: "failed", message: "could not be cloned" });
+      expect(mockedPhone.listenerMessages).not.toContain("aiTurnStarted");
+      failing.mockRestore();
+    });
+
+    it("routes a reply by the replyTo that was sent, even if the options change afterward", async () => {
+      fakeInit(runtimeWithAi);
+      const listener = jest.fn();
+      api.addAiReplyListener(listener);
+      const options: api.StartAiTurnOptions = { ...turnOptions };
+      const promise = api.startAiTurn(options);
+      await flush();
+      options.replyTo = "chat";
+      const requestId = postedOfType("startAiTurn")[0].content.requestId;
+      mockedPhone.fakeServerMessage({ type: "aiTurnStarted", content: { requestId, turnId: "t1" } });
+      await promise;
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Because." } });
+      expect(listener).toHaveBeenCalledWith({ turnId: "t1", text: "Because." });
+    });
+
+    it("delivers a reply to every listener when one throws, then rethrows", async () => {
+      fakeInit(runtimeWithAi);
+      const throwing = jest.fn(() => { throw new Error("listener broke"); });
+      const after = jest.fn();
+      api.addAiReplyListener(throwing);
+      api.addAiReplyListener(after);
+      await startAndAnswer(turnOptions, { turnId: "t1" });
+      expect(() => mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Hi." } }))
+        .toThrow("listener broke");
+      expect(after).toHaveBeenCalledWith({ turnId: "t1", text: "Hi." });
+    });
+
+    it("drops a context answer whose handler was removed or replaced while it ran", async () => {
+      const finishes: Array<() => void> = [];
+      const slow = () => new Promise<Record<string, any>>(resolve => finishes.push(() => resolve({ wind: 1 })));
+      api.setAiContextHandler(slow);
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h1" } });
+      api.setAiContextHandler();
+      finishes[0]();
+      await flush();
+      api.setAiContextHandler(slow);
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h2" } });
+      api.setAiContextHandler(() => ({ wind: 2 }));
+      finishes[1]();
+      await flush();
+      expect(postedOfType("aiContext")).toEqual([]);
+    });
+
+    it("sends no context answer, and leaves no rejection, when the context cannot be posted", async () => {
+      const failing = failPostsOf("aiContext");
+      const { rejections, stop } = catchRejections();
+      api.setAiContextHandler(() => ({ wind: 3 }));
+      mockedPhone.fakeServerMessage({ type: "getAiContext", content: { hostRequestId: "h1" } });
+      await flush();
+      await waitForRejections();
+      stop();
+      failing.mockRestore();
+      expect(postedOfType("aiContext")).toEqual([]);
+      expect(rejections).toEqual([]);
+    });
+
+    it("answers without the unsendable details when an action result cannot be posted", async () => {
+      const post = mockedPhone.post.bind(mockedPhone);
+      const failing = jest.spyOn(mockedPhone, "post").mockImplementation((message: any, content?: any) => {
+        if (message === "aiActionResult" && (content.changes || content.reason === "bad")) {
+          throw new Error("could not be cloned");
+        }
+        post(message, content);
+      });
+      const { rejections, stop } = catchRejections();
+      api.setAiActionHandler(request => request.name === "apply"
+        ? { status: "applied", changes: [{ field: "wind", from: 1, to: () => 3 }] }
+        : { status: "refused", reason: "bad" });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "apply", parameters: {} }
+      });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h2", name: "refuse", parameters: {} }
+      });
+      await flush();
+      await waitForRejections();
+      stop();
+      failing.mockRestore();
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult", content: { status: "applied", hostRequestId: "h1" } },
+        { type: "aiActionResult",
+          content: { status: "failed", reason: "The action's result could not be sent.", hostRequestId: "h2" } }
+      ]);
+      expect(rejections).toEqual([]);
+    });
+
+    it("answers failed with a fallback reason when the thrown value cannot become a string", async () => {
+      const { rejections, stop } = catchRejections();
+      api.setAiActionHandler(() => { throw Object.create(null); });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      await waitForRejections();
+      stop();
+      expect(rejections).toEqual([]);
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult", content: { status: "failed", reason: "The action failed.", hostRequestId: "h1" } }
+      ]);
+      expect(getClient().aiActionCancels.size).toBe(0);
+    });
+
+    it("runs every cancellation callback when one throws", async () => {
+      const closeConfirmation = jest.fn();
+      api.setAiActionHandler((request, cancellation) => {
+        cancellation.onCancel(() => { throw new Error("cleanup broke"); });
+        cancellation.onCancel(closeConfirmation);
+        return new Promise(() => undefined);
+      });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      expect(() => mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h1" } }))
+        .toThrow("cleanup broke");
+      expect(closeConfirmation).toHaveBeenCalledTimes(1);
+    });
+
     it("reports whether a reply was shown", () => {
       api.reportAiReplyStatus("t1", false);
       expect(mockedPhone.messages).toEqual([{ type: "aiReplyStatus", content: { turnId: "t1", shown: false } }]);

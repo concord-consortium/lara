@@ -359,8 +359,9 @@ with reason `undeclared`, neither of them posted.
   `waiting` (accepted, but the interactive's own UI has to close before it can draw
   the step) comes at most once and before `shown`, and is followed by `shown`,
   `cannotShow` or `dismissed`. `dismissed` carries a `reason` only when the
-  interactive closed the step itself (for example `replaced`); hosts treat
-  `completed` and `dismissed` alike. A `targetAction` step whose target cannot be
+  interactive closed the step itself (for example `replaced`). Both finish the
+  step, but in a tour only `completed` advances to the next step; `dismissed` ends
+  the tour. A `targetAction` step whose target cannot be
   acted on right now gets a Next control instead. The host shows at most one step per
   interactive at a time. The guidance manager drops a repeated `shown` and a `waiting`
   after `waiting` or `shown`, reports a `cannotShow` after `shown` as `dismissed`, and

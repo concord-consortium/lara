@@ -67,11 +67,12 @@ export class GuidanceManager {
       guidanceListenedMessages.forEach(message => previous.phone.removeListener(message));
     }
     this.interactives.set(interactiveId, { phone, supported: false, targets: [] });
+    phone.addListener("guidanceTargets", (content?: unknown) => this.handleTargets(interactiveId, content));
+    phone.addListener("guidanceStepStatus", (content?: unknown) => this.handleStatus(interactiveId, content));
+    // Last, so a callback that removes the interactive also takes these listeners away.
     if (previous && previous.targets.length > 0) {
       this.options.onTargetsChange?.(interactiveId, []);
     }
-    phone.addListener("guidanceTargets", (content?: unknown) => this.handleTargets(interactiveId, content));
-    phone.addListener("guidanceStepStatus", (content?: unknown) => this.handleStatus(interactiveId, content));
   }
 
   public removeInteractive(interactiveId: string) {

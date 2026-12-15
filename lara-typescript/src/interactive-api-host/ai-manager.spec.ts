@@ -83,6 +83,42 @@ describe("AiManager", () => {
     expect(Object.keys(result)).toEqual(["status"]);
   });
 
+  it("registers no listeners when a reset callback removes the interactive during a reload", async () => {
+    for (const reset of ["actions", "context", "run"]) {
+      const onTurnRequest = jest.fn(() => ({ turnId: "t1" }));
+      const remove = (id: string, value: unknown) => {
+        if (value === undefined || (Array.isArray(value) && value.length === 0)) {
+          manager.removeInteractive(id);
+        }
+      };
+      phone = new MockPhone();
+      manager = new AiManager({
+        onTurnRequest,
+        onActionsChange: reset === "actions" ? remove : undefined,
+        onContextChange: reset === "context" ? remove : undefined,
+        onRunChange: reset === "run" ? remove : undefined
+      });
+      ready();
+      phone.fakeMessage("aiContext", { context: { wind: 3 }, run: { state: "running", runId: "r1" } });
+      manager.addInteractive("a", phone);
+      expect(phone.listenerNames).toEqual([]);
+      phone.fakeMessage("startAiTurn", turn(1));
+      await flush();
+      expect(onTurnRequest).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports no run after an onContextChange callback removes the interactive", () => {
+    const onRunChange = jest.fn();
+    manager = new AiManager({
+      onRunChange, onContextChange: (id, context) => context && manager.removeInteractive(id)
+    });
+    ready();
+    phone.fakeMessage("aiContext", { context: { wind: 3 }, run: { state: "running", runId: "r1" } });
+    expect(manager.getRun("a")).toBeUndefined();
+    expect(onRunChange).not.toHaveBeenCalled();
+  });
+
   it("registers exactly the five AI messages", () => {
     manager.addInteractive("a", phone);
     expect(phone.listenerNames).toEqual(["aiActionResult", "aiActions", "aiContext", "aiReplyStatus", "startAiTurn"]);

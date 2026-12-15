@@ -69,7 +69,7 @@ import {
 } from "./types";
 import { getClient } from "./client";
 import { inIframe } from "./in-frame";
-import { AiReplyListener } from "./ai-replies";
+import { AiReplyListener, callEach } from "./ai-replies";
 export { AiReplyListener } from "./ai-replies";
 import { v4 as uuidv4 } from "uuid";
 import { PubSubChannel } from "./pubsub";
@@ -661,6 +661,15 @@ export const reportGuidanceStepStatus = (status: IGuidanceStepStatusMessage) => 
 
 // AI API
 
+// Any thrown value gives a message, even one String() cannot convert.
+const errorMessage = (e: unknown, fallback: string) => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return fallback;
+  }
+};
+
 export const setAiActions = (actions: IAiActionDeclaration[]) => {
   const message: IAiActionsMessage = { actions };
   getClient().post("aiActions", message);
@@ -679,21 +688,27 @@ export type AiContextHandler = () => JsonObject | Promise<JsonObject>;
 
 /**
  * Answers the host's getAiContext requests with the handler's snapshot. Pass nothing to stop answering. A handler
- * that throws sends no answer, and the host's request times out.
+ * that throws, or returns a context that cannot be posted, sends no answer, and the host's request times out.
  */
+let currentAiContextHandler: AiContextHandler | undefined;
+
 export const setAiContextHandler = (handler?: AiContextHandler) => {
   const client = getClient();
   client.removeListener("getAiContext");
+  currentAiContextHandler = handler;
   if (handler) {
     client.addListener("getAiContext", async (request: IGetAiContextMessage) => {
-      let context: JsonObject;
       try {
-        context = await handler();
+        const context = await handler();
+        // A handler removed or replaced while it ran no longer answers.
+        if (currentAiContextHandler !== handler) {
+          return;
+        }
+        const response: IAiContextMessage = { context, hostRequestId: request.hostRequestId };
+        client.post("aiContext", response);
       } catch {
         return;
       }
-      const response: IAiContextMessage = { context, hostRequestId: request.hostRequestId };
-      client.post("aiContext", response);
     });
   }
 };
@@ -741,15 +756,20 @@ export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTu
         return;
       }
       requestId = client.getNextRequestId();
+      const request: IStartAiTurnRequest = { ...options, requestId };
       client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
-        if (response.turnId && options.replyTo === "interactive") {
+        if (response.turnId && request.replyTo === "interactive") {
           client.aiReplies.expect(response.turnId);
           syncAiReplyReceiver();
         }
         settle(response);
       }, requestId);
-      const request: IStartAiTurnRequest = { ...options, requestId };
-      client.post("startAiTurn", request);
+      try {
+        client.post("startAiTurn", request);
+      } catch (e) {
+        client.removeListener("aiTurnStarted", requestId);
+        settle({ error: "failed", message: errorMessage(e, "The turn could not be sent.") });
+      }
     };
     if (client.managedState.initMessage) {
       Promise.resolve().then(onInit);
@@ -823,7 +843,7 @@ const createCancellation = () => {
   const cancel = () => {
     if (!canceled) {
       canceled = true;
-      listeners.forEach(listener => listener());
+      callEach(listeners);
     }
   };
   return { cancellation, cancel };
@@ -856,13 +876,21 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
     try {
       result = await handler(request, cancellation);
     } catch (e) {
-      result = { status: "failed", reason: e instanceof Error ? e.message : String(e) };
+      result = { status: "failed", reason: errorMessage(e, "The action failed.") };
     }
     client.aiActionCancels.delete(hostRequestId);
     if (cancellation.canceled) {
       return;
     }
     const response: IAiActionResultMessage = { ...result, hostRequestId };
-    client.post("aiActionResult", response);
+    try {
+      client.post("aiActionResult", response);
+    } catch {
+      // An applied change stays applied; only the description of what changed is lost.
+      const fallback: IAiActionResultMessage = result.status === "applied"
+        ? { status: "applied", hostRequestId }
+        : { status: "failed", reason: "The action's result could not be sent.", hostRequestId };
+      client.post("aiActionResult", fallback);
+    }
   });
 };
