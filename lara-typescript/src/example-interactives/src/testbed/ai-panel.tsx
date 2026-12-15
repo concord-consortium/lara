@@ -6,6 +6,7 @@ import {
   addAiReplyListener, removeAiReplyListener, reportAiReplyStatus, setAiActionHandler
 } from "../../../interactive-api-client";
 import { MessageLog, useMessageLog } from "./log";
+import { BoldText } from "./bold-text";
 
 interface Props {
   initMessage: IRuntimeInitInteractive<any, any>;
@@ -247,7 +248,8 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
       {turnResult && <div>Acknowledgment: {turnResult}</div>}
       {reply &&
         <div>
-          Reply (turn {reply.turnId}): {reply.text !== undefined ? reply.text : reply.noReply ? "no reply" : `error: ${reply.error}`}
+          Reply (turn {reply.turnId}): {reply.text !== undefined ? <BoldText text={reply.text} />
+            : reply.noReply ? "no reply" : `error: ${reply.error}`}
           {reply.text !== undefined &&
             <span>
               <button onClick={handleShown}>Shown</button>

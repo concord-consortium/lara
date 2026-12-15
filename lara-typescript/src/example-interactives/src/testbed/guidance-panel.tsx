@@ -6,6 +6,7 @@ import {
   removeGuidanceStepListener, addEndGuidanceStepListener, removeEndGuidanceStepListener, reportGuidanceStepStatus
 } from "../../../interactive-api-client";
 import { MessageLog, useMessageLog } from "./log";
+import { BoldText } from "./bold-text";
 
 interface Props {
   initMessage: IRuntimeInitInteractive<any, any>;
@@ -146,8 +147,8 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
       </div>
       {step &&
         <div className="padded" style={{ border: "1px solid #888", margin: "5px 0" }}>
-          {step.title && <div><strong>{step.title}</strong></div>}
-          <div className="pre">{step.text}</div>
+          {step.title && <div><strong><BoldText text={step.title} /></strong></div>}
+          <div className="pre"><BoldText text={step.text} /></div>
           <div>
             Target: {step.targetId} · Advance: {step.advance}
             {step.tour && ` · Tour ${step.tour.tourId}: step ${step.tour.index + 1} of ${step.tour.count}`}

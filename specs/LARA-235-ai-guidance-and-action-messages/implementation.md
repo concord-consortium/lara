@@ -1322,19 +1322,20 @@ The AI manager step's first test becomes "registers exactly the five AI messages
 
 **Files affected**:
 - `example-interactives/src/testbed/guidance-panel.tsx`, `example-interactives/src/testbed/ai-panel.tsx` (new), `example-interactives/src/testbed/runtime.tsx` (renders both), `example-interactives/src/testbed/app.tsx` (`guidance: true`, `aiConversation: true` in `setSupportedFeatures`)
+- `example-interactives/src/testbed/log.tsx` (new): the message log both panels share; `example-interactives/src/testbed/bold-text.tsx` (new): renders `**bold**` in step and reply text (R14)
 
 **Estimated diff size**: ~230 lines
 
 Testbed `GuidancePanel` (runtime mode only):
 - Shows `hostFeatures.guidance`.
 - A small editable list of three sample targets (`sample-button`, `sample-slider`, `sample-hidden`), each with a visible checkbox, sent with `setGuidanceTargets` on mount and on every change. `sample-button` and `sample-slider` are real controls the step outlines.
-- The active step (from `addGuidanceStepListener`) is drawn as an outline on its target plus a box with title, text, tour position and the advance mode. Buttons: Wait (`waiting`, holding the step undrawn until Shown), Shown (sent automatically when drawn, kept for repeat testing), Next/Done (`completed`), Close (`dismissed`), Replace (`dismissed` with reason `replaced`, as when an interactive's own coach marks take over), and Cannot show with a reason field. A step for a hidden target offers "bring into view", which ticks its visible box and resends targets. `endGuidanceStep` clears the box. For `advance: "targetAction"`, clicking the target reports `completed`.
+- The active step (from `addGuidanceStepListener`) is drawn as an outline on its target plus a box with title, text, tour position and the advance mode. A step arrives undrawn when a "Hold new steps undrawn" box is checked or its target is hidden, since `waiting` and `cannotShow` are only legal before `shown`. Buttons: Wait (`waiting`, enabled while the step is undrawn), Shown (draws a held step, which sends `shown`; `shown` is also sent automatically when a step is drawn, and the button resends it on a drawn step for repeat testing), Next/Done (`completed`), Close (`dismissed`), Replace (`dismissed` with reason `replaced`, as when an interactive's own coach marks take over), and Cannot show with a reason field. A step for a hidden target offers "bring into view", which ticks its visible box, resends targets and draws the step. `endGuidanceStep` clears the box. For `advance: "targetAction"`, clicking the target reports `completed`.
 - A log of every guidance message in and out.
 
 Testbed `AiPanel`:
 - Shows `hostFeatures.aiConversation`.
 - Actions: a JSON textarea prefilled with two sample declarations (`setSpeed` with a number 0 to 10, `reset` with no parameters), sent with `setAiActions`.
-- Context: a JSON textarea and a Push button (`setAiContext`); a "Answer context requests" checkbox that installs or removes `setAiContextHandler` returning the textarea's JSON, so unchecking shows the host's timeout.
+- Context: a JSON textarea and a Push button (`setAiContext`); an "Answer context requests" checkbox read by a `setAiContextHandler` that stays installed, so every request is logged; checked, it returns the textarea's JSON, and unchecked it throws, sending no answer, so the host's timeout shows.
 - Run: a state select (idle, running, paused, ended), a run id field (disabled for idle), an end-reason select (none, completed, reset; enabled only for ended), and Push run (`setAiContext` with the context textarea's JSON and the run), so the host's run state can be set by hand.
 - Turn: a text field (blank allowed), a target id field (required, prefilled with `help-button`, which is not a declared target; any of the guidance panel's sample target ids also works), a reply-surface select and a Start button (`startAiTurn`), showing the acknowledgment and then the reply from `addAiReplyListener`: its text, "no reply", or its error. A reply with text gets Shown and Not shown buttons (`reportAiReplyStatus`).
 - Action requests: `setAiActionHandler` with a handler that shows each request and waits for one of Applied (with a changes JSON field), Declined, Refused (with reason), Failed; the promise resolves on click, which also exercises a long-pending action. A request the host cancels is marked canceled and its buttons disabled, through the handler's `onCancel`.
