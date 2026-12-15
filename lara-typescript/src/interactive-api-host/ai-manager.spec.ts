@@ -253,6 +253,20 @@ describe("AiManager", () => {
       await expect(action.result).resolves.toEqual({ status: "applied", changes });
     });
 
+    it("drops a malformed result and settles on a later valid one", async () => {
+      ready();
+      const action = manager.requestAction("a", { name: "setWind", parameters: {} });
+      const result = track(action.result);
+      phone.fakeMessage("aiActionResult", { hostRequestId: action.hostRequestId, status: "done" });
+      phone.fakeMessage("aiActionResult",
+        { hostRequestId: action.hostRequestId, status: "applied", changes: [{ to: 3 }] });
+      await flush();
+      expect(result).not.toHaveBeenCalled();
+      phone.fakeMessage("aiActionResult", { hostRequestId: action.hostRequestId, status: "declined" });
+      await flush();
+      expect(result).toHaveBeenCalledWith({ status: "declined" });
+    });
+
     it("settles gone on a reload and posts no cancel", async () => {
       ready();
       const action = manager.requestAction("a", { name: "setWind", parameters: {} });

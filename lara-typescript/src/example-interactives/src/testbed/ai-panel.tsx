@@ -207,11 +207,11 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
       <div>Host support: {aiConversation ? `yes (version ${aiConversation.version})` : "no"}</div>
 
       <h4>Actions</h4>
-      <textarea rows={6} cols={70} value={actionsJson} onChange={handleActionsJson} />
+      <textarea rows={6} cols={70} value={actionsJson} onChange={handleActionsJson} aria-label="Actions JSON" />
       <div><button onClick={handleSendActions}>Send actions</button></div>
 
       <h4>Context</h4>
-      <textarea rows={3} cols={70} value={contextJson} onChange={handleContextJson} />
+      <textarea rows={3} cols={70} value={contextJson} onChange={handleContextJson} aria-label="Context JSON" />
       <div>
         <button onClick={handlePushContext}>Push</button>
         <label><input type="checkbox" checked={answerContext} onChange={handleAnswerContext} /> Answer context
@@ -220,14 +220,15 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
 
       <h4>Run</h4>
       <div>
-        <select value={runState} onChange={handleRunState}>
+        <select value={runState} onChange={handleRunState} aria-label="Run state">
           <option value="idle">idle</option>
           <option value="running">running</option>
           <option value="paused">paused</option>
           <option value="ended">ended</option>
         </select>
-        <input type="text" value={runId} onChange={handleRunId} disabled={runState === "idle"} placeholder="run id" />
-        <select value={endReason} onChange={handleEndReason} disabled={runState !== "ended"}>
+        <input type="text" value={runId} onChange={handleRunId} disabled={runState === "idle"} placeholder="run id"
+          aria-label="Run id" />
+        <select value={endReason} onChange={handleEndReason} disabled={runState !== "ended"} aria-label="End reason">
           <option value="">no end reason</option>
           <option value="completed">completed</option>
           <option value="reset">reset</option>
@@ -237,9 +238,9 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
 
       <h4>Turn</h4>
       <div>
-        Text: <input type="text" value={turnText} onChange={handleTurnText} />
-        Target id: <input type="text" value={targetId} onChange={handleTargetId} />
-        <select value={replyTo} onChange={handleReplyTo}>
+        <label>Text: <input type="text" value={turnText} onChange={handleTurnText} /></label>
+        <label>Target id: <input type="text" value={targetId} onChange={handleTargetId} /></label>
+        <select value={replyTo} onChange={handleReplyTo} aria-label="Reply surface">
           <option value="interactive">reply to interactive</option>
           <option value="chat">reply in chat</option>
         </select>
@@ -262,8 +263,8 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
 
       <h4>Action requests</h4>
       <div>
-        Changes: <input type="text" size={50} value={changesJson} onChange={handleChangesJson} />
-        Refuse reason: <input type="text" value={refuseReason} onChange={handleRefuseReason} />
+        <label>Changes: <input type="text" size={50} value={changesJson} onChange={handleChangesJson} /></label>
+        <label>Refuse reason: <input type="text" value={refuseReason} onChange={handleRefuseReason} /></label>
       </div>
       {actions.map(a => {
         const disabled = a.canceled || !!a.outcome;

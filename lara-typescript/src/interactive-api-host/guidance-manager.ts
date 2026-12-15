@@ -17,7 +17,8 @@ export type GuidanceStepEnd =
   { status: GuidanceHostSideStatus };
 export interface IShownGuidanceStep {
   stepId: string;
-  // Settles once the interactive reports shown or cannotShow, or on a host-side outcome.
+  // Settles as shown or cannotShow at the interactive's first status other than waiting (completed or dismissed
+  // count as shown), or on a host-side outcome.
   result: Promise<GuidanceShowResult>;
   // Settles once the step is over: completed, dismissed or cannotShow, or a host-side outcome. No timeout applies
   // after shown or waiting, since the student may take as long as they like.

@@ -1,4 +1,4 @@
-import { GuidanceManager, GuidanceStepInput } from "./guidance-manager";
+import { defaultGuidanceStepTimeout, GuidanceManager, GuidanceStepInput } from "./guidance-manager";
 import { IInteractivePhone } from "./interactive-phone";
 
 class MockPhone implements IInteractivePhone {
@@ -121,6 +121,21 @@ describe("GuidanceManager", () => {
     expect(phone.postsOf("endGuidanceStep")).toEqual([]);
   });
 
+  it("drops an unknown or malformed status without settling the step", async () => {
+    ready();
+    const shown = manager.showStep("a", step);
+    const result = track(shown.result);
+    const finished = track(shown.finished);
+    phone.fakeMessage("guidanceStepStatus", { stepId: shown.stepId, status: "previous" });
+    phone.fakeMessage("guidanceStepStatus", { stepId: shown.stepId, status: "shown", reason: 3 });
+    await flush();
+    expect(onStepStatus).not.toHaveBeenCalled();
+    expect(result).not.toHaveBeenCalled();
+    expect(finished).not.toHaveBeenCalled();
+    status(shown.stepId, "shown");
+    await expect(shown.result).resolves.toEqual({ status: "shown" });
+  });
+
   it("resolves cannotShow with its reason", async () => {
     ready();
     const shown = manager.showStep("a", step);
@@ -169,7 +184,7 @@ describe("GuidanceManager", () => {
     manager = new GuidanceManager();
     ready();
     const result = track(manager.showStep("a", step).result);
-    jest.advanceTimersByTime(4999);
+    jest.advanceTimersByTime(defaultGuidanceStepTimeout - 1);
     await flush();
     expect(result).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);

@@ -142,7 +142,7 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
       </label>
       <div className="padded">
         <button style={outlined("sample-button")} onClick={handleSampleButton}>Sample button</button>
-        <input type="range" min={0} max={10} value={slider} style={{ ...outlined("sample-slider"), marginLeft: 10 }}
+        <input type="range" aria-label="Sample slider" min={0} max={10} value={slider} style={{ ...outlined("sample-slider"), marginLeft: 10 }}
           onChange={handleSlider} />
       </div>
       {step &&
@@ -162,7 +162,8 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
             <button onClick={handleClose}>Close</button>
             <button onClick={handleReplace}>Replace</button>
             <button onClick={handleCannotShow}>Cannot show</button>
-            <input type="text" value={cannotShowReason} onChange={handleReasonChange} placeholder="reason" />
+            <input type="text" value={cannotShowReason} onChange={handleReasonChange} placeholder="reason"
+              aria-label="Cannot show reason" />
           </div>
         </div>
       }
