@@ -45,6 +45,11 @@ export interface IHostFeatures extends Record<string, IHostFeatureSupport | stri
   getFirebaseJwt?: IHostFeatureSupport;
   // Set by hosts that honor the "unlockQuestions" message.
   questionGating?: IHostFeatureSupport;
+  // Set by hosts that handle the AI messages (startAiTurn, aiContext, aiActions and the rest). It says the host
+  // speaks them, not that a conversation is available: startAiTurn answers that per turn.
+  aiConversation?: IHostFeatureSupport;
+  // Set by hosts that handle the guidance messages (guidanceTargets, showGuidanceStep and the rest).
+  guidance?: IHostFeatureSupport;
   domain?: string;
 }
 
@@ -203,7 +208,14 @@ export type IRuntimeClientMessage = "interactiveState" |
                                        "createJob" |
                                        "cancelJob" |
                                        "focusExit" |
-                                       "unlockQuestions"
+                                       "unlockQuestions" |
+                                       "guidanceTargets" |
+                                       "guidanceStepStatus" |
+                                       "aiActions" |
+                                       "aiContext" |
+                                       "startAiTurn" |
+                                       "aiReplyStatus" |
+                                       "aiActionResult"
                                       ;
 
 export type IRuntimeServerMessage = "attachmentUrl" |
@@ -222,7 +234,14 @@ export type IRuntimeServerMessage = "attachmentUrl" |
                                        "pubSubChannelInfo" |
                                        "jobCreated" |
                                        "jobInfo" |
-                                       "focusEnter"
+                                       "focusEnter" |
+                                       "showGuidanceStep" |
+                                       "endGuidanceStep" |
+                                       "getAiContext" |
+                                       "aiTurnStarted" |
+                                       "aiReply" |
+                                       "aiAction" |
+                                       "cancelAiAction"
                                        ;
 
 export type IAuthoringClientMessage = "getInteractiveList" |
@@ -307,6 +326,10 @@ export interface ISupportedFeatures {
   // When true, the interactive sends "unlockQuestions". Hosts lock questions only behind
   // interactives that declare it.
   questionGating?: boolean;
+  // When true, the interactive draws guidance steps that point inside it and reports their status.
+  guidance?: boolean;
+  // When true, the interactive answers getAiContext and, for the actions it declared, aiAction.
+  aiConversation?: boolean;
 }
 
 export interface ISupportedFeaturesRequest {
@@ -747,4 +770,183 @@ export interface IJobExecutor {
   cancelJob(jobId: string): Promise<void>;
   getJobs(context?: Record<string, any>): Promise<IJobInfo[]>;
   onJobUpdate(callback: (job: IJobInfo) => void): void;
+}
+
+/*
+ * Host-to-interactive requests in the guidance and AI APIs carry their correlation id as hostRequestId (or stepId)
+ * inside the payload, never as a top-level requestId: the client drops a host message with a top-level requestId
+ * that none of its own requests is waiting for.
+ */
+
+// Guidance API
+
+export interface IGuidanceTarget {
+  // Unique within the interactive; stable while the control exists (and across reloads for fixed UI).
+  id: string;
+  // The control's on-screen name.
+  label: string;
+  // Visible to the student right now.
+  visible: boolean;
+}
+
+export interface IGuidanceTargetsMessage {
+  targets: IGuidanceTarget[];
+}
+
+export interface IGuidanceTourPosition {
+  tourId: string;
+  // 0-based position of this step in the tour.
+  index: number;
+  // Number of steps in the tour.
+  count: number;
+}
+
+export interface IShowGuidanceStepMessage {
+  // Host-generated, unique per host page; the correlation id.
+  stepId: string;
+  // An id from the interactive's guidanceTargets.
+  targetId: string;
+  // Plain text in which **bold** is the only markup; line breaks are \n.
+  title?: string;
+  // Plain text in which **bold** is the only markup; line breaks are \n.
+  text: string;
+  // Absent for a single highlight.
+  tour?: IGuidanceTourPosition;
+  // "button": complete when the student presses the step's Next/Done control.
+  // "targetAction": complete when the student acts on the target (the interactive defines what counts).
+  advance: "button" | "targetAction";
+}
+
+// waiting: accepted, but drawn later; the host stops the step's timeout. Not final, like shown.
+export type GuidanceStepStatus = "waiting" | "shown" | "completed" | "dismissed" | "cannotShow";
+
+export interface IGuidanceStepStatusMessage {
+  stepId: string;
+  status: GuidanceStepStatus;
+  // For cannotShow: "unknownTarget", "notVisible", "locked", "busy", "readOnly" or interactive-specific text.
+  // For dismissed: set only when the interactive closed the step itself, e.g. "replaced".
+  reason?: string;
+}
+
+export interface IEndGuidanceStepMessage {
+  stepId: string;
+}
+
+// AI API
+
+// JSON-serializable values only; `any` so interface-typed values are accepted.
+export type JsonObject = Record<string, any>;
+
+export interface IAiActionDeclaration {
+  // Unique within the interactive, e.g. "setWind".
+  name: string;
+  // Short human-readable name.
+  label: string;
+  // What it does and its limits, for the tutor.
+  description?: string;
+  // A JSON Schema ({ type: "object", properties, required }) for the parameters object.
+  parameters: JsonObject;
+}
+
+export interface IAiActionsMessage {
+  actions: IAiActionDeclaration[];
+}
+
+export type AiRunStateName = "idle" | "running" | "paused" | "ended";
+
+// A runId exists only while there is a run.
+export type IAiRunState =
+  | { state: "idle" }
+  | { state: "running" | "paused"; runId: string }
+  | { state: "ended"; runId: string; endReason?: "completed" | "reset" };
+
+export interface IAiContextMessage {
+  // The interactive's state summary; replaces the previous context.
+  context: JsonObject;
+  // For interactives with simulation runs; the host's only source of run state.
+  run?: IAiRunState;
+  // Set only when answering getAiContext.
+  hostRequestId?: string;
+}
+
+export interface IGetAiContextMessage {
+  hostRequestId: string;
+}
+
+export type AiReplySurface = "interactive" | "chat";
+
+export interface IStartAiTurnRequest extends IBaseRequestResponse {
+  // Absent or empty: a turn with no learner text.
+  text?: string;
+  // The control the turn came from; need not be a declared guidance target.
+  targetId: string;
+  replyTo: AiReplySurface;
+  // Context for this turn; also replaces the pushed context.
+  context?: JsonObject;
+}
+
+// unavailable: no conversation is offered here (chat off, unsupported activity, no host handler, not in an iframe,
+//              host lacks hostFeatures.aiConversation, or the client helper timed out); fall back.
+// refused:     a conversation exists but this turn is not accepted (for example while the host's chat panel shows a
+//              failed turn awaiting recovery); fall back.
+// failed:      the host hit an error starting the turn, or cannot take it.
+export type AiTurnError = "unavailable" | "refused" | "failed";
+
+export interface IAiTurnStartedResponse extends IBaseRequestResponse {
+  // Set when accepted.
+  turnId?: string;
+  // Set when not accepted.
+  error?: AiTurnError;
+  // Optional detail for logs, not for students.
+  message?: string;
+}
+
+export type AiReplyError = "failed" | "timeout";
+
+export interface IAiReplyMessage {
+  turnId: string;
+  // Plain text in which **bold** is the only markup; set unless noReply or error.
+  text?: string;
+  // The tutor stayed silent; nothing to show.
+  noReply?: true;
+  error?: AiReplyError;
+}
+
+export interface IAiReplyStatusMessage {
+  turnId: string;
+  // Whether the reply was shown to the student.
+  shown: boolean;
+}
+
+export interface IAiActionRequest {
+  hostRequestId: string;
+  // A declared action.
+  name: string;
+  // Tutor-supplied; the interactive validates and narrows them.
+  parameters: Record<string, unknown>;
+  // The turn that produced the request, when there is one.
+  turnId?: string;
+}
+
+export interface IAiActionChange {
+  // Interactive-defined, e.g. "windSpeed" or "zones[1].vegetation".
+  field: string;
+  from?: unknown;
+  to?: unknown;
+}
+
+export type AiActionStatus = "applied" | "declined" | "refused" | "failed";
+
+export interface IAiActionResultMessage {
+  hostRequestId: string;
+  status: AiActionStatus;
+  // For applied: what changed.
+  changes?: IAiActionChange[];
+  // For refused or failed: why, for the tutor.
+  reason?: string;
+}
+
+export interface ICancelAiActionMessage {
+  // The aiAction being withdrawn.
+  hostRequestId: string;
 }
