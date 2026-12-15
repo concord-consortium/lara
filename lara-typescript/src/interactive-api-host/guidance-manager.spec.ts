@@ -3,8 +3,14 @@ import { IInteractivePhone } from "./interactive-phone";
 
 class MockPhone implements IInteractivePhone {
   public posts: Array<{ message: string; content: any }> = [];
+  public failing: string[] = [];
   private listeners: Record<string, (content?: any) => void> = {};
-  public post(message: string, content?: any) { this.posts.push({ message, content }); }
+  public post(message: string, content?: any) {
+    if (this.failing.includes(message)) {
+      throw new Error("could not be cloned");
+    }
+    this.posts.push({ message, content });
+  }
   public addListener(message: string, callback: (content?: any) => void) { this.listeners[message] = callback; }
   public removeListener(message: string) { delete this.listeners[message]; }
   public fakeMessage(message: string, content?: any) { this.listeners[message]?.(content); }
@@ -71,6 +77,33 @@ describe("GuidanceManager", () => {
     ready();
     manager.addInteractive("a", phone);
     expect(phone.listenerNames).toEqual([]);
+  });
+
+  describe("when a post fails", () => {
+    it("settles a step whose showGuidanceStep cannot be sent as sendFailed and leaves no active step", async () => {
+      ready();
+      phone.failing = ["showGuidanceStep"];
+      const shown = manager.showStep("a", { targetId: "wind", text: "Set the wind.", advance: "button" });
+      await expect(shown.result).resolves.toEqual({ status: "sendFailed" });
+      await expect(shown.finished).resolves.toEqual({ status: "sendFailed" });
+      phone.failing = [];
+      manager.showStep("a", { targetId: "wind", text: "Again.", advance: "button" });
+      expect(phone.postsOf("endGuidanceStep")).toEqual([]);
+    });
+
+    it("still ends a shown step, and settles a timed-out one, when endGuidanceStep cannot be sent", async () => {
+      ready();
+      const shown = manager.showStep("a", { targetId: "wind", text: "Set the wind.", advance: "button" });
+      status(shown.stepId, "shown");
+      phone.failing = ["endGuidanceStep"];
+      expect(() => manager.endStep("a", shown.stepId)).not.toThrow();
+      await expect(shown.finished).resolves.toEqual({ status: "ended" });
+
+      const late = manager.showStep("a", { targetId: "wind", text: "Late.", advance: "button" });
+      jest.advanceTimersByTime(1000);
+      await expect(late.result).resolves.toEqual({ status: "timeout" });
+      await expect(late.finished).resolves.toEqual({ status: "timeout" });
+    });
   });
 
   it("registers exactly the two guidance listeners", () => {

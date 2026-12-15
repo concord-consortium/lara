@@ -213,7 +213,7 @@ message. Names come from `IRuntimeClientMessage` / `IRuntimeServerMessage` in
 | `aiTurnStarted` | AI: the answer to `startAiTurn`, carrying its `requestId` and either a `turnId` or an error (`unavailable`, `refused`, `failed`). |
 | `aiReply` | AI: the reply to a turn started with `replyTo: "interactive"`, keyed by `turnId`: text, `noReply` (the tutor stayed silent), or an error (`failed`, `timeout`). |
 | `aiAction` | AI: ask the interactive to apply one of its declared actions, keyed by a `hostRequestId`; answered by `aiActionResult`. |
-| `cancelAiAction` | AI: withdraw a pending `aiAction`, keyed by its `hostRequestId`; the interactive closes any confirmation, applies nothing, and sends no `aiActionResult`. |
+| `cancelAiAction` | AI: withdraw a pending `aiAction`, keyed by its `hostRequestId`; the interactive closes any confirmation and applies nothing, and sends no `aiActionResult` unless it had already applied the change, when it still sends `applied`. |
 
 Each message's payload has a named interface in `types.ts` (e.g. `IHintRequest`,
 `IShowModal`, `IAttachmentUrlRequest`, `IJobInfo`). Requests the interactive starts are
@@ -260,7 +260,7 @@ by hand.
 | **Jobs** (long-running async tasks) | Handle `createJob`/`cancelJob`, push `jobInfo` updates. | `JobManager` + implement the `IJobExecutor` interface (see AP's `firebase-job-executor.ts`). |
 | **Accessibility focus** (keyboard focus crossing the iframe boundary) | Exchange `focusEnter`/`focusExit`. | `FocusManager`, `FocusTransport`. |
 | **Guidance** (targets, highlights and tours inside interactives) | Track each interactive's `guidanceTargets`, post `showGuidanceStep`, follow its `guidanceStepStatus`, and post `endGuidanceStep` when you replace or time out a step. | `GuidanceManager` for single steps (`showStep` returns the step's `stepId`, a `result` promise for whether it was shown and a `finished` promise for how it ended; `endStep` takes it down), and `GuidanceTourRunner` for tours across your UI and several interactives. Advertise `hostFeatures.guidance`, and show steps only in interactives whose `supportedFeatures` set `guidance`: forward that flag with `setSupported()` from your own `supportedFeatures` listener, since iframe-phone keeps one listener per message. Call `addInteractive` on each `hello` (see below). Pass `onTargetsChange` and `onStepStatus` to follow targets and step statuses (`onTargetsChange` is called with `[]` when an interactive that had declared targets reloads or is removed). |
-| **AI conversation** (context, turns, replies and actions) | Track `aiActions` and `aiContext`, answer `startAiTurn` with `aiTurnStarted`, send `aiReply` for each turn with `replyTo: "interactive"` and read its `aiReplyStatus`, pair `aiAction` with `aiActionResult` by `hostRequestId`, and send `cancelAiAction` to withdraw one. | `AiManager`: pass `onTurnRequest` to decide where a turn goes and return its `turnId` or an error (without `onTurnRequest`, every turn is answered `unavailable`), then call `sendReply` for turns with `replyTo: "interactive"`. Ask with `requestContext` and `requestAction`, and withdraw an action with `cancelAction`. Pass `onActionsChange`, `onContextChange`, `onRunChange` and `onReplyStatus` to follow declarations, run state and reply reports (the first three are called with `[]` or `undefined` when an interactive that had reported them reloads or is removed). `sendReply` returns false until the manager has posted `aiTurnStarted`, a few microtasks after your handler returns, so send a reply that is already in hand from a later task (for example `setTimeout`). Advertise `hostFeatures.aiConversation`, forward `supportedFeatures.aiConversation` with `setSupported()`, and call `addInteractive` on each `hello` (see below). `hostFeatures.aiConversation` means you speak these messages; whether a tutor is available is answered per turn (`aiTurnStarted` with `error: "unavailable"`). |
+| **AI conversation** (context, turns, replies and actions) | Track `aiActions` and `aiContext`, answer `startAiTurn` with `aiTurnStarted`, send `aiReply` for each turn with `replyTo: "interactive"` and read its `aiReplyStatus`, pair `aiAction` with `aiActionResult` by `hostRequestId`, and send `cancelAiAction` to withdraw one. | `AiManager`: pass `onTurnRequest` to decide where a turn goes and return its `turnId` or an error (without `onTurnRequest`, every turn is answered `unavailable`), then call `sendReply` for turns with `replyTo: "interactive"`. Ask with `requestContext` and `requestAction`, and withdraw an action with `cancelAction`. Pass `onActionsChange`, `onContextChange`, `onRunChange` and `onReplyStatus` to follow declarations, run state and reply reports, and `onLateActionResult` to hear about an action applied after you withdrew it (the first three are called with `[]` or `undefined` when an interactive that had reported them reloads or is removed). `sendReply` returns false until the manager has posted `aiTurnStarted`, a few microtasks after your handler returns, so send a reply that is already in hand from a later task (for example `setTimeout`). Advertise `hostFeatures.aiConversation`, forward `supportedFeatures.aiConversation` with `setSupported()`, and call `addInteractive` on each `hello` (see below). `hostFeatures.aiConversation` means you speak these messages; whether a tutor is available is answered per turn (`aiTurnStarted` with `error: "unavailable"`). |
 | **Modals / lightboxes / alerts** | Handle `showModal`/`closeModal` and render host chrome. | None (host UI concern) |
 
 Advertise support via `supportedFeatures` (from the interactive) and `hostFeatures`
@@ -331,14 +331,17 @@ if it declared actions, `aiAction`.
 | `aiReplyStatus` | I to H | `IAiReplyStatusMessage` | One-way; after an `aiReply` that carried text, whether the student was shown it |
 | `aiAction` | H to I | `IAiActionRequest` | Request; answered by `aiActionResult` with the same `hostRequestId` |
 | `aiActionResult` | I to H | `IAiActionResultMessage` | Answer to `aiAction` |
-| `cancelAiAction` | H to I | `ICancelAiActionMessage` | One-way; withdraws a pending `aiAction`; no result follows |
+| `cancelAiAction` | H to I | `ICancelAiActionMessage` | One-way; withdraws a pending `aiAction`; only an `applied` result can still follow |
 
 Host-side outcomes, returned by the library's managers and never sent on the wire: a
 step, context request or action request that gets no answer settles as `timeout`; one
 whose interactive reloaded or was removed as `gone`; one for an interactive without the
 matching `supportedFeatures` flag as `unsupported`, without being posted; a step the
 host ended or replaced before it was shown as `ended`; an action the host withdrew as
-`canceled`. A step naming a target the interactive has not declared settles as
+`canceled`; one the manager could not send at all (the phone's `post` threw, for
+example for content that cannot be cloned) as `sendFailed`, without waiting for a
+timeout. An action applied after it was withdrawn settles nothing more: the
+`AiManager` passes its `applied` result to `onLateActionResult`. A step naming a target the interactive has not declared settles as
 `cannotShow` with reason `unknownTarget`, and an action it has not declared as `refused`
 with reason `undeclared`, neither of them posted.
 
@@ -376,15 +379,22 @@ with reason `undeclared`, neither of them posted.
   turn came from; it need not be a declared guidance target. A reply may be text, a
   silent `noReply` (the tutor may stay silent on any turn) or an error. The client
   ignores an `aiReply` for a turn it was never given a `turnId` for, such as one it
-  timed out on. The host's reply `timeout` is best effort: an interactive that shows a
-  pending state keeps its own limit and falls back when it passes. With
+  timed out on. Answer `startAiTurn` within the client's `startAiTurn` timeout (10
+  seconds unless the interactive sets another): an answer after it reaches an
+  interactive that has already fallen back, which then ignores the turn's reply and
+  reports no `aiReplyStatus` for it. The host's reply `timeout` is best effort: an
+  interactive that shows a pending state keeps its own limit and falls back when it
+  passes. With
   `replyTo: "chat"` the reply shows in the host's chat panel and no `aiReply` is sent.
 - **Highlights from the tutor** reach interactives through the guidance messages only;
   the AI API never carries targets, steps or tours.
 - **Actions.** Confirming with the student, validating the parameters against the
   declared schema, and logging assisted changes are the interactive's job; the library
   does not validate parameters. After `cancelAiAction` the interactive closes any
-  confirmation, applies nothing and sends no result.
+  confirmation and applies nothing. If it had already applied the change, it still
+  sends `applied` with what changed, since the change cannot be taken back; it sends
+  no other result after a cancel. So `canceled` and `timeout` do not by themselves
+  mean nothing changed: pass `onLateActionResult` to hear about such changes.
 - **Run state.** An interactive with simulation runs reports `run` on `aiContext`
   whenever its run changes: `{state: "idle"}`, or `running`, `paused` or `ended` with
   a non-empty `runId` (`ended` may add `endReason`). The host keeps the latest
@@ -395,6 +405,10 @@ with reason `undeclared`, neither of them posted.
   and context come from the interactive's page. The managers check only their shape
   and drop a malformed message without notifying you; a backend that puts them in a
   prompt treats them as untrusted data, as it does student text.
+- **Managers' data is read-only.** The targets, actions, context and run state the
+  managers return or pass to callbacks are the ones they store and check requests
+  against, and the tour runner reads each step when it shows it. Treat them as
+  read-only, and do not change a tour's steps while it runs.
 
 ### Tour runner
 
@@ -405,7 +419,7 @@ points at your own UI. The runner fills each step's tour position, shows one ste
 time through the `GuidanceManager`, advances when a step completes, and resolves how
 the tour ended: `completed`, `dismissed` (with its reason), `canceled` (by `cancel()`
 or a new tour), or `failed` with the step's outcome: `cannotShow`, `timeout`, `gone`,
-`unsupported`, `ended` when another caller replaced or ended the step, or
+`unsupported`, `sendFailed`, `ended` when another caller replaced or ended the step, or
 `notPermitted` when `beforeStep` returns or resolves `false`, throws, or rejects. Every
 outcome except `completed` carries the step's `index`, and `start()` always resolves,
 never rejects.

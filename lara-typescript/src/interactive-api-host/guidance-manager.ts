@@ -3,10 +3,11 @@ import {
 } from "../interactive-api-shared/types";
 import { IInteractivePhone } from "./interactive-phone";
 import { PendingRequests } from "./pending-requests";
+import { postSafely } from "./post-safely";
 import { isGuidanceStepStatusMessage, isGuidanceTargetsMessage } from "./payload-checks";
 
 export type GuidanceStepInput = Omit<IShowGuidanceStepMessage, "stepId">;
-type GuidanceHostSideStatus = "timeout" | "gone" | "unsupported" | "ended";
+type GuidanceHostSideStatus = "timeout" | "gone" | "unsupported" | "ended" | "sendFailed";
 export type GuidanceShowResult =
   { status: "shown" } |
   { status: "cannotShow"; reason?: string } |
@@ -127,7 +128,11 @@ export class GuidanceManager {
       return { status: "timeout" };
     });
     const message: IShowGuidanceStepMessage = { ...step, stepId };
-    entry.phone.post("showGuidanceStep", message);
+    if (!postSafely(entry.phone, "showGuidanceStep", message)) {
+      entry.activeStepId = undefined;
+      this.pending.settle(stepId, { status: "sendFailed" });
+      this.finish(stepId, { status: "sendFailed" });
+    }
     return { stepId, result, finished };
   }
 
@@ -149,7 +154,7 @@ export class GuidanceManager {
     entry.activeStepShown = false;
     entry.activeStepWaiting = false;
     const message: IEndGuidanceStepMessage = { stepId };
-    entry.phone.post("endGuidanceStep", message);
+    postSafely(entry.phone, "endGuidanceStep", message);
     return true;
   }
 

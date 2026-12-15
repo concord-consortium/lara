@@ -140,7 +140,7 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
       </div>
       <label>
         <input type="checkbox" checked={holdNewSteps} onChange={handleHoldNewSteps} /> Hold new steps undrawn
-        (steps on hidden targets are always held)
+        (new steps on hidden targets are held)
       </label>
       <div className="padded">
         {isVisible("sample-button") &&

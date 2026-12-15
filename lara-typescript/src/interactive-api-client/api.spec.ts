@@ -981,12 +981,12 @@ describe("api", () => {
       expect(mockedPhone.listenerMessages).not.toContain("aiAction");
       mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h1" } });
       expect(onCancel).toHaveBeenCalledTimes(1);
-      finish({ status: "applied", changes: [] });
+      finish({ status: "declined" });
       await flush();
       expect(postedOfType("aiActionResult")).toEqual([]);
     });
 
-    it("trips a pending action's cancellation and never sends its result", async () => {
+    it("trips a pending action's cancellation and sends no result unless it was applied", async () => {
       let finish: (result: api.AiActionResult) => void = () => undefined;
       const cancellations: api.IAiActionCancellation[] = [];
       const onCancel = jest.fn();
@@ -1019,12 +1019,64 @@ describe("api", () => {
       cancellations[1].onCancel(late);
       expect(late).toHaveBeenCalledTimes(1);
 
-      finish({ status: "applied", changes: [] });
+      finish({ status: "declined" });
       await flush();
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(postedOfType("aiActionResult")).toEqual([
         { type: "aiActionResult", content: { status: "declined", hostRequestId: "h0" } }
       ]);
+    });
+
+    it("still sends an applied result for an action canceled after it was applied", async () => {
+      let finish: (result: api.AiActionResult) => void = () => undefined;
+      api.setAiActionHandler(() => new Promise(resolve => finish = resolve));
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h1" } });
+      finish({ status: "applied", changes: [{ field: "wind", from: 1, to: 3 }] });
+      await flush();
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult",
+          content: { status: "applied", changes: [{ field: "wind", from: 1, to: 3 }], hostRequestId: "h1" } }
+      ]);
+    });
+
+    it("leaves no rejection when the fallback action result cannot be posted either", async () => {
+      const failing = failPostsOf("aiActionResult");
+      const { rejections, stop } = catchRejections();
+      api.setAiActionHandler(() => ({ status: "declined" }));
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      await waitForRejections();
+      stop();
+      failing.mockRestore();
+      expect(rejections).toEqual([]);
+    });
+
+    it("settles a turn as failed when its options cannot be read, without breaking initInteractive", async () => {
+      const options = { ...turnOptions } as api.StartAiTurnOptions;
+      Object.defineProperty(options, "text", { enumerable: true, get: () => { throw new Error("getter"); } });
+      const result = jest.fn();
+      api.startAiTurn(options).then(result);
+      expect(() => fakeInit({ ...runtimeWithAi, interactiveState: { saved: true } })).not.toThrow();
+      await flush();
+      expect(getClient().managedState.interactiveState).toEqual({ saved: true });
+      expect(result).toHaveBeenCalledWith({ error: "failed", message: "getter" });
+      expect(mockedPhone.listenerMessages).not.toContain("aiTurnStarted");
+      expect(postedOfType("startAiTurn")).toEqual([]);
+
+      const { rejections, stop } = catchRejections();
+      const late = jest.fn();
+      api.startAiTurn(options).then(late);
+      await flush();
+      await waitForRejections();
+      stop();
+      expect(late).toHaveBeenCalledWith({ error: "failed", message: "getter" });
+      expect(rejections).toEqual([]);
     });
 
     it("posts actions and context with no hostRequestId, and run only when given", () => {

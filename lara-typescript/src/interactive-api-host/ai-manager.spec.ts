@@ -3,8 +3,14 @@ import { IInteractivePhone } from "./interactive-phone";
 
 class MockPhone implements IInteractivePhone {
   public posts: Array<{ message: string; content: any }> = [];
+  public failing: string[] = [];
   private listeners: Record<string, (content?: any) => void> = {};
-  public post(message: string, content?: any) { this.posts.push({ message, content }); }
+  public post(message: string, content?: any) {
+    if (this.failing.includes(message)) {
+      throw new Error("could not be cloned");
+    }
+    this.posts.push({ message, content });
+  }
   public addListener(message: string, callback: (content?: any) => void) { this.listeners[message] = callback; }
   public removeListener(message: string) { delete this.listeners[message]; }
   public fakeMessage(message: string, content?: any) { this.listeners[message]?.(content); }
@@ -354,6 +360,98 @@ describe("AiManager", () => {
     });
   });
 
+  describe("late applied results", () => {
+    let onLateActionResult: jest.Mock;
+    beforeEach(() => {
+      onLateActionResult = jest.fn();
+      manager = new AiManager({ actionTimeoutMs: 2000, onLateActionResult });
+      ready();
+    });
+    const changes = [{ field: "wind", from: 1, to: 3 }];
+
+    it("reports an applied result that arrives after cancelAction or the timeout, once", async () => {
+      const canceled = manager.requestAction("a", { name: "setWind", parameters: {} });
+      manager.cancelAction("a", canceled.hostRequestId);
+      const timedOut = manager.requestAction("a", { name: "setWind", parameters: {} });
+      jest.advanceTimersByTime(2000);
+      await expect(timedOut.result).resolves.toEqual({ status: "timeout" });
+      phone.fakeMessage("aiActionResult", { hostRequestId: canceled.hostRequestId, status: "applied", changes });
+      phone.fakeMessage("aiActionResult", { hostRequestId: canceled.hostRequestId, status: "applied", changes });
+      phone.fakeMessage("aiActionResult", { hostRequestId: timedOut.hostRequestId, status: "applied" });
+      expect(onLateActionResult.mock.calls).toEqual([
+        ["a", canceled.hostRequestId, { status: "applied", changes }],
+        ["a", timedOut.hostRequestId, { status: "applied" }]
+      ]);
+      await expect(canceled.result).resolves.toEqual({ status: "canceled" });
+    });
+
+    it("ignores a late result that was not applied, one from another interactive, and one after a reload", () => {
+      const other = new MockPhone();
+      ready("b", other);
+      const declined = manager.requestAction("a", { name: "setWind", parameters: {} });
+      manager.cancelAction("a", declined.hostRequestId);
+      phone.fakeMessage("aiActionResult", { hostRequestId: declined.hostRequestId, status: "declined" });
+      phone.fakeMessage("aiActionResult", { hostRequestId: declined.hostRequestId, status: "applied" });
+      const elsewhere = manager.requestAction("a", { name: "setWind", parameters: {} });
+      manager.cancelAction("a", elsewhere.hostRequestId);
+      other.fakeMessage("aiActionResult", { hostRequestId: elsewhere.hostRequestId, status: "applied" });
+      const reloaded = manager.requestAction("a", { name: "setWind", parameters: {} });
+      manager.cancelAction("a", reloaded.hostRequestId);
+      ready();
+      phone.fakeMessage("aiActionResult", { hostRequestId: reloaded.hostRequestId, status: "applied" });
+      expect(onLateActionResult).not.toHaveBeenCalled();
+    });
+
+    it("does not report a result that settles a pending request", () => {
+      const action = manager.requestAction("a", { name: "setWind", parameters: {} });
+      phone.fakeMessage("aiActionResult", { hostRequestId: action.hostRequestId, status: "applied", changes });
+      expect(onLateActionResult).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("when a post fails", () => {
+    it("settles a context or action request that cannot be sent as sendFailed, and posts no cancel", async () => {
+      ready();
+      phone.failing = ["getAiContext", "aiAction"];
+      await expect(manager.requestContext("a")).resolves.toEqual({ status: "sendFailed" });
+      const action = manager.requestAction("a", { name: "setWind", parameters: {} });
+      await expect(action.result).resolves.toEqual({ status: "sendFailed" });
+      jest.advanceTimersByTime(defaultAiActionTimeout);
+      expect(phone.postsOf("cancelAiAction")).toEqual([]);
+    });
+
+    it("still settles a canceled or timed-out action when cancelAiAction cannot be sent", async () => {
+      ready();
+      const canceled = manager.requestAction("a", { name: "setWind", parameters: {} });
+      const timedOut = manager.requestAction("a", { name: "setWind", parameters: {} });
+      phone.failing = ["cancelAiAction"];
+      expect(() => manager.cancelAction("a", canceled.hostRequestId)).not.toThrow();
+      await expect(canceled.result).resolves.toEqual({ status: "canceled" });
+      jest.advanceTimersByTime(2000);
+      await expect(timedOut.result).resolves.toEqual({ status: "timeout" });
+    });
+
+    it("refuses a reply for a turn whose aiTurnStarted, or whose reply, could not be sent", async () => {
+      const onReplyStatus = jest.fn();
+      manager = new AiManager({ onTurnRequest: () => ({ turnId: "t1" }), onReplyStatus });
+      ready();
+      phone.failing = ["aiTurnStarted"];
+      phone.fakeMessage("startAiTurn", turn(1));
+      await flush();
+      expect(manager.sendReply("t1", { text: "Unheard." })).toBe(false);
+
+      manager = new AiManager({ onTurnRequest: () => ({ turnId: "t2" }), onReplyStatus });
+      phone.failing = [];
+      ready();
+      phone.fakeMessage("startAiTurn", turn(2));
+      await flush();
+      phone.failing = ["aiReply"];
+      expect(manager.sendReply("t2", { text: "Lost." })).toBe(false);
+      phone.fakeMessage("aiReplyStatus", { turnId: "t2", shown: true });
+      expect(onReplyStatus).not.toHaveBeenCalled();
+    });
+  });
+
   describe("cancelAction", () => {
     it("posts cancelAiAction, settles canceled, and ignores a late result", async () => {
       ready();
@@ -443,6 +541,16 @@ describe("AiManager", () => {
       ready();
       await startTurn({ targetId: "hazbot-help-button" });
       expect((onTurnRequest.mock.calls[0] as any[])[1].targetId).toBe("hazbot-help-button");
+    });
+
+    it("does not start a turn whose context made onContextChange remove the interactive", async () => {
+      const onTurnRequest = jest.fn(() => ({ turnId: "t1" }));
+      manager = new AiManager({
+        onTurnRequest, onContextChange: (id, context) => context && manager.removeInteractive(id)
+      });
+      ready();
+      expect(await startTurn({ context: { wind: 3 } })).toEqual([]);
+      expect(onTurnRequest).not.toHaveBeenCalled();
     });
 
     it("gives an invalid startAiTurn no answer", async () => {

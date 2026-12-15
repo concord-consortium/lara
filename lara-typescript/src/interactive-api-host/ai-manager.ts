@@ -5,14 +5,15 @@ import {
 } from "../interactive-api-shared/types";
 import { IInteractivePhone } from "./interactive-phone";
 import { PendingRequests } from "./pending-requests";
+import { postSafely } from "./post-safely";
 import {
   isAiActionResultMessage, isAiActionsMessage, isAiContextMessage, isAiReplyStatusMessage, isStartAiTurnRequest
 } from "./payload-checks";
 
-type HostSideStatus = "timeout" | "gone" | "unsupported";
+type HostSideStatus = "timeout" | "gone" | "unsupported" | "sendFailed";
 export type AiContextResult = { status: "ok"; context: JsonObject; run?: IAiRunState } | { status: HostSideStatus };
-export type AiActionOutcome =
-  Omit<IAiActionResultMessage, "hostRequestId"> | { status: HostSideStatus | "canceled" };
+export type AiActionReport = Omit<IAiActionResultMessage, "hostRequestId">;
+export type AiActionOutcome = AiActionReport | { status: HostSideStatus | "canceled" };
 export interface IRequestedAiAction {
   hostRequestId: string;           // for cancelAction
   result: Promise<AiActionOutcome>;
@@ -33,6 +34,8 @@ export interface IAiManagerOptions {
   onRunChange?: (interactiveId: string, run: IAiRunState | undefined) => void;
   // Whether the student was shown a reply this manager sent with text.
   onReplyStatus?: (interactiveId: string, status: IAiReplyStatusMessage) => void;
+  // An action that was applied after the host withdrew it (cancelAction or its timeout), reported with what changed.
+  onLateActionResult?: (interactiveId: string, hostRequestId: string, result: AiActionReport) => void;
 }
 export const defaultAiContextTimeout = 5000;    // ms
 export const defaultAiActionTimeout = 120000;   // ms; the interactive may wait for the student to confirm
@@ -58,6 +61,8 @@ export class AiManager {
   private repliesAwaitingStatus = new Map<string, { interactiveId: string; generation: number }>();
   private contextRequests = new PendingRequests<AiContextResult>();
   private actionRequests = new PendingRequests<AiActionOutcome>();
+  // Withdrawn actions whose interactive may still report them applied, by hostRequestId.
+  private withdrawnActions = new Map<string, string>();
   // Manager-wide, so an id removed and added again never reuses a generation an old turn still holds.
   private nextGeneration = 1;
 
@@ -75,18 +80,7 @@ export class AiManager {
     phone.addListener("aiActions", (content?: unknown) => this.handleActions(interactiveId, content));
     phone.addListener("aiContext", (content?: unknown) => this.handleContext(interactiveId, content));
     phone.addListener("startAiTurn", (content?: unknown) => this.handleTurn(interactiveId, generation, content));
-    phone.addListener("aiActionResult", (content?: unknown) => {
-      if (isAiActionResultMessage(content)) {
-        const result: AiActionOutcome = { status: content.status };
-        if (content.reason !== undefined) {
-          result.reason = content.reason;
-        }
-        if (content.changes !== undefined) {
-          result.changes = content.changes;
-        }
-        this.actionRequests.settle(content.hostRequestId, result, interactiveId);
-      }
-    });
+    phone.addListener("aiActionResult", (content?: unknown) => this.handleActionResult(interactiveId, content));
     phone.addListener("aiReplyStatus", (content?: unknown) => this.handleReplyStatus(interactiveId, content));
     // Last, so a callback that removes the interactive also takes these listeners away.
     if (previous?.actions.length) {
@@ -147,7 +141,9 @@ export class AiManager {
     const timeoutMs = this.options.contextTimeoutMs ?? defaultAiContextTimeout;
     const result = this.contextRequests.add(hostRequestId, interactiveId, timeoutMs, () => ({ status: "timeout" }));
     const message: IGetAiContextMessage = { hostRequestId };
-    entry.phone.post("getAiContext", message);
+    if (!postSafely(entry.phone, "getAiContext", message)) {
+      this.contextRequests.settle(hostRequestId, { status: "sendFailed" });
+    }
     return result;
   }
 
@@ -165,26 +161,31 @@ export class AiManager {
     }
     const timeoutMs = this.options.actionTimeoutMs ?? defaultAiActionTimeout;
     const result = this.actionRequests.add(hostRequestId, interactiveId, timeoutMs, () => {
-      this.postCancel(entry.phone, hostRequestId);
+      this.withdraw(entry.phone, interactiveId, hostRequestId);
       return { status: "timeout" };
     });
     const message: IAiActionRequest = { ...request, hostRequestId };
-    entry.phone.post("aiAction", message);
+    if (!postSafely(entry.phone, "aiAction", message)) {
+      this.actionRequests.settle(hostRequestId, { status: "sendFailed" });
+    }
     return { hostRequestId, result };
   }
 
-  /** Withdraws a pending action: the interactive closes its confirmation and applies nothing. */
+  /**
+   * Withdraws a pending action: the interactive closes its confirmation and applies nothing, unless it already
+   * applied the change, which then arrives through onLateActionResult.
+   */
   public cancelAction(interactiveId: string, hostRequestId: string) {
     const entry = this.interactives.get(interactiveId);
     if (entry && this.actionRequests.settle(hostRequestId, { status: "canceled" }, interactiveId)) {
-      this.postCancel(entry.phone, hostRequestId);
+      this.withdraw(entry.phone, interactiveId, hostRequestId);
     }
   }
 
   /**
    * Sends the reply for a turn accepted with replyTo "interactive". False when the turn is unknown (including
-   * until aiTurnStarted is posted, a few microtasks after its handler returns) or its interactive was removed or
-   * reloaded since.
+   * until aiTurnStarted is posted, a few microtasks after its handler returns, and when aiTurnStarted could not be
+   * sent), when its interactive was removed or reloaded since, or when the reply could not be sent.
    */
   public sendReply(turnId: string, reply: AiReplyContent): boolean {
     const turn = this.turns.get(turnId);
@@ -194,21 +195,53 @@ export class AiManager {
       return false;
     }
     const message: IAiReplyMessage = { turnId, ...reply };
-    entry.phone.post("aiReply", message);
+    if (!postSafely(entry.phone, "aiReply", message)) {
+      return false;
+    }
     if ("text" in reply) {
       this.repliesAwaitingStatus.set(turnId, turn);
     }
     return true;
   }
 
-  private postCancel(phone: IInteractivePhone, hostRequestId: string) {
+  private withdraw(phone: IInteractivePhone, interactiveId: string, hostRequestId: string) {
+    this.withdrawnActions.set(hostRequestId, interactiveId);
     const message: ICancelAiActionMessage = { hostRequestId };
-    phone.post("cancelAiAction", message);
+    postSafely(phone, "cancelAiAction", message);
+  }
+
+  private handleActionResult(interactiveId: string, content: unknown) {
+    if (!isAiActionResultMessage(content)) {
+      return;
+    }
+    // Built field by field, so top-level fields the protocol does not define never reach the host.
+    const result: AiActionReport = { status: content.status };
+    if (content.reason !== undefined) {
+      result.reason = content.reason;
+    }
+    if (content.changes !== undefined) {
+      result.changes = content.changes;
+    }
+    const { hostRequestId } = content;
+    if (this.actionRequests.settle(hostRequestId, result, interactiveId)) {
+      return;
+    }
+    if (this.withdrawnActions.get(hostRequestId) === interactiveId) {
+      this.withdrawnActions.delete(hostRequestId);
+      if (result.status === "applied") {
+        this.options.onLateActionResult?.(interactiveId, hostRequestId, result);
+      }
+    }
   }
 
   private settleAll(interactiveId: string) {
     this.contextRequests.settleAll(interactiveId, { status: "gone" });
     this.actionRequests.settleAll(interactiveId, { status: "gone" });
+    this.withdrawnActions.forEach((id, hostRequestId) => {
+      if (id === interactiveId) {
+        this.withdrawnActions.delete(hostRequestId);
+      }
+    });
     [this.turns, this.repliesAwaitingStatus].forEach(map => {
       const stale: string[] = [];
       map.forEach((turn, turnId) => {
@@ -278,6 +311,9 @@ export class AiManager {
     }
     if (request.context) {
       this.handleContext(interactiveId, { context: request.context });
+      if (this.interactives.get(interactiveId)?.generation !== generation) {
+        return;
+      }
     }
     let decision: AiTurnDecision;
     try {
@@ -291,10 +327,11 @@ export class AiManager {
     if (!entry || entry.generation !== generation) {
       return;
     }
-    if ("turnId" in decision && request.replyTo === "interactive") {
+    const response: IAiTurnStartedResponse = { requestId, ...decision };
+    // A turn the interactive never heard about gets no reply.
+    const sent = postSafely(entry.phone, "aiTurnStarted", response);
+    if (sent && "turnId" in decision && request.replyTo === "interactive") {
       this.turns.set(decision.turnId, { interactiveId, generation });
     }
-    const response: IAiTurnStartedResponse = { requestId, ...decision };
-    entry.phone.post("aiTurnStarted", response);
   }
 }

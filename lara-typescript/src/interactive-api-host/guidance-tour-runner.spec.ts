@@ -7,8 +7,14 @@ import { IInteractivePhone } from "./interactive-phone";
 
 class MockPhone implements IInteractivePhone {
   public posts: Array<{ message: string; content: any }> = [];
+  public failing: string[] = [];
   private listeners: Record<string, (content?: any) => void> = {};
-  public post(message: string, content?: any) { this.posts.push({ message, content }); }
+  public post(message: string, content?: any) {
+    if (this.failing.includes(message)) {
+      throw new Error("could not be cloned");
+    }
+    this.posts.push({ message, content });
+  }
   public addListener(message: string, callback: (content?: any) => void) { this.listeners[message] = callback; }
   public removeListener(message: string) { delete this.listeners[message]; }
   public fakeMessage(message: string, content?: any) { this.listeners[message]?.(content); }
@@ -285,6 +291,30 @@ describe("GuidanceTourRunner", () => {
     phoneB.status("completed");
     await expect(second).resolves.toEqual({ status: "completed" });
     expect(runner.running).toBe(false);
+  });
+
+  describe("when a post fails", () => {
+    it("fails the tour as sendFailed when a step cannot be sent, and stops running", async () => {
+      const runner = new GuidanceTourRunner(manager);
+      phoneA.failing = ["showGuidanceStep"];
+      await expect(runner.start(threeSteps)).resolves.toEqual(
+        { status: "failed", index: 0, step: { status: "sendFailed" } });
+      expect(runner.running).toBe(false);
+    });
+
+    it("still cancels, and starts another tour, when endGuidanceStep cannot be sent", async () => {
+      const runner = new GuidanceTourRunner(manager);
+      const first = runner.start({ tourId: "t1", steps: [stepA] });
+      await flush();
+      phoneA.status("shown");
+      phoneA.failing = ["endGuidanceStep"];
+      const second = track(runner.start({ tourId: "t2", steps: [stepB] }));
+      await expect(first).resolves.toEqual({ status: "canceled", index: 0 });
+      expect(() => runner.cancel()).not.toThrow();
+      await flush();
+      expect(second).toHaveBeenCalledWith({ status: "canceled", index: 0 });
+      expect(runner.running).toBe(false);
+    });
   });
 
   describe("interactives without guidance", () => {

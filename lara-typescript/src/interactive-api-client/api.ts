@@ -686,12 +686,12 @@ export const setAiContext = (context: JsonObject, run?: IAiRunState) => {
 
 export type AiContextHandler = () => JsonObject | Promise<JsonObject>;
 
+let currentAiContextHandler: AiContextHandler | undefined;
+
 /**
  * Answers the host's getAiContext requests with the handler's snapshot. Pass nothing to stop answering. A handler
  * that throws, or returns a context that cannot be posted, sends no answer, and the host's request times out.
  */
-let currentAiContextHandler: AiContextHandler | undefined;
-
 export const setAiContextHandler = (handler?: AiContextHandler) => {
   const client = getClient();
   client.removeListener("getAiContext");
@@ -700,7 +700,7 @@ export const setAiContextHandler = (handler?: AiContextHandler) => {
     client.addListener("getAiContext", async (request: IGetAiContextMessage) => {
       try {
         const context = await handler();
-        // A handler removed or replaced while it ran no longer answers.
+        // A call whose handler is no longer the registered one (removed, or replaced by another) does not answer.
         if (currentAiContextHandler !== handler) {
           return;
         }
@@ -756,18 +756,19 @@ export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTu
         return;
       }
       requestId = client.getNextRequestId();
-      const request: IStartAiTurnRequest = { ...options, requestId };
-      client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
-        if (response.turnId && request.replyTo === "interactive") {
-          client.aiReplies.expect(response.turnId);
-          syncAiReplyReceiver();
-        }
-        settle(response);
-      }, requestId);
+      const id = requestId;
       try {
+        const request: IStartAiTurnRequest = { ...options, requestId: id };
+        client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
+          if (response.turnId && request.replyTo === "interactive") {
+            client.aiReplies.expect(response.turnId);
+            syncAiReplyReceiver();
+          }
+          settle(response);
+        }, id);
         client.post("startAiTurn", request);
       } catch (e) {
-        client.removeListener("aiTurnStarted", requestId);
+        client.removeListener("aiTurnStarted", id);
         settle({ error: "failed", message: errorMessage(e, "The turn could not be sent.") });
       }
     };
@@ -815,7 +816,10 @@ export const reportAiReplyStatus = (turnId: string, shown: boolean) => {
 
 export type AiActionResult = Omit<IAiActionResultMessage, "hostRequestId">;
 
-/** Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. */
+/**
+ * Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. A
+ * change already applied stays applied, and its applied result is still sent.
+ */
 export interface IAiActionCancellation {
   readonly canceled: boolean;
   onCancel: (listener: () => void) => void;
@@ -852,7 +856,8 @@ const createCancellation = () => {
 /**
  * Answers the host's aiAction requests. The handler confirms with the student, applies the change, logs it and
  * returns what changed; a handler that throws answers "failed" with the error's message. A request the host
- * withdraws with cancelAiAction trips the handler's cancellation, and its result is never sent. Pass nothing to stop.
+ * withdraws with cancelAiAction trips the handler's cancellation; its result is then sent only if it is "applied",
+ * since a change already made cannot be taken back. Pass nothing to stop.
  */
 export const setAiActionHandler = (handler?: AiActionHandler) => {
   const client = getClient();
@@ -879,7 +884,7 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
       result = { status: "failed", reason: errorMessage(e, "The action failed.") };
     }
     client.aiActionCancels.delete(hostRequestId);
-    if (cancellation.canceled) {
+    if (cancellation.canceled && result.status !== "applied") {
       return;
     }
     const response: IAiActionResultMessage = { ...result, hostRequestId };
@@ -890,7 +895,11 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
       const fallback: IAiActionResultMessage = result.status === "applied"
         ? { status: "applied", hostRequestId }
         : { status: "failed", reason: "The action's result could not be sent.", hostRequestId };
-      client.post("aiActionResult", fallback);
+      try {
+        client.post("aiActionResult", fallback);
+      } catch {
+        return;
+      }
     }
   });
 };
