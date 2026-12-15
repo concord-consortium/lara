@@ -52,6 +52,18 @@ describe("GuidanceManager", () => {
     jest.useRealTimers();
   });
 
+  it("detaches the old phone when an id is added again with another phone", () => {
+    const oldPhone = new MockPhone();
+    manager.addInteractive("a", oldPhone);
+    manager.addInteractive("a", phone);
+    expect(oldPhone.listenerNames).toEqual([]);
+    expect(phone.listenerNames).toEqual(["guidanceStepStatus", "guidanceTargets"]);
+    oldPhone.fakeMessage("guidanceTargets", { targets: [target] });
+    expect(manager.getTargets("a")).toEqual([]);
+    manager.removeInteractive("a");
+    expect(phone.listenerNames).toEqual([]);
+  });
+
   it("registers exactly the two guidance listeners", () => {
     manager.addInteractive("a", phone);
     expect(phone.listenerNames).toEqual(["guidanceStepStatus", "guidanceTargets"]);

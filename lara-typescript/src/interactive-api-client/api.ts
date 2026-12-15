@@ -61,6 +61,7 @@ import {
   IGetAiContextMessage,
   IStartAiTurnRequest,
   IAiTurnStartedResponse,
+  IAiReplyMessage,
   IAiReplyStatusMessage,
   IAiActionRequest,
   IAiActionResultMessage,
@@ -723,15 +724,18 @@ export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTu
       }
     };
     const timer = setTimeout(() => {
+      client.managedState.off("initInteractive", onInit);
       if (requestId !== undefined) {
         client.removeListener("aiTurnStarted", requestId);
       }
       settle(unavailable);
     }, timeoutMs);
-    getInitInteractiveMessage().then(initMessage => {
+    const onInit = () => {
+      client.managedState.off("initInteractive", onInit);
       if (settled) {
         return;
       }
+      const initMessage = client.managedState.initMessage;
       if (initMessage?.mode !== "runtime" || !initMessage.hostFeatures?.aiConversation) {
         settle(unavailable);
         return;
@@ -740,29 +744,47 @@ export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTu
       client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
         if (response.turnId && options.replyTo === "interactive") {
           client.aiReplies.expect(response.turnId);
+          syncAiReplyReceiver();
         }
         settle(response);
       }, requestId);
       const request: IStartAiTurnRequest = { ...options, requestId };
       client.post("startAiTurn", request);
-    });
+    };
+    if (client.managedState.initMessage) {
+      Promise.resolve().then(onInit);
+    } else {
+      client.managedState.on("initInteractive", onInit);
+    }
   });
 };
 
-export const addAiReplyListener = (listener: AiReplyListener) => {
+// The phone listener stays while anyone listens or a reply is still owed, so every owed reply is consumed.
+const syncAiReplyReceiver = () => {
   const client = getClient();
-  if (!client.aiReplies.hasListeners) {
-    client.addListener("aiReply", client.aiReplies.deliver);
+  const router = client.aiReplies;
+  const wanted = router.hasListeners || router.awaitingReplies;
+  if (wanted && !router.receiving) {
+    client.addListener("aiReply", receiveAiReply);
+  } else if (!wanted && router.receiving) {
+    client.removeListener("aiReply", undefined, receiveAiReply);
   }
-  client.aiReplies.add(listener);
+  router.receiving = wanted;
+};
+
+const receiveAiReply = (reply: IAiReplyMessage) => {
+  getClient().aiReplies.deliver(reply);
+  syncAiReplyReceiver();
+};
+
+export const addAiReplyListener = (listener: AiReplyListener) => {
+  getClient().aiReplies.add(listener);
+  syncAiReplyReceiver();
 };
 
 export const removeAiReplyListener = (listener: AiReplyListener) => {
-  const client = getClient();
-  client.aiReplies.remove(listener);
-  if (!client.aiReplies.hasListeners) {
-    client.removeListener("aiReply", undefined, client.aiReplies.deliver);
-  }
+  getClient().aiReplies.remove(listener);
+  syncAiReplyReceiver();
 };
 
 /** After an aiReply that carried text, tells the host whether the student was shown it. */
@@ -816,14 +838,17 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
   const client = getClient();
   client.removeListener("aiAction");
   client.removeListener("cancelAiAction");
+  // Requests still being handled stay cancelable after their handler is replaced or removed.
+  if (handler || client.aiActionCancels.size > 0) {
+    client.addListener("cancelAiAction", ({ hostRequestId }: ICancelAiActionMessage) => {
+      const cancel = client.aiActionCancels.get(hostRequestId);
+      client.aiActionCancels.delete(hostRequestId);
+      cancel?.();
+    });
+  }
   if (!handler) {
     return;
   }
-  client.addListener("cancelAiAction", ({ hostRequestId }: ICancelAiActionMessage) => {
-    const cancel = client.aiActionCancels.get(hostRequestId);
-    client.aiActionCancels.delete(hostRequestId);
-    cancel?.();
-  });
   client.addListener("aiAction", async ({ hostRequestId, ...request }: IAiActionRequest) => {
     const { cancellation, cancel } = createCancellation();
     client.aiActionCancels.set(hostRequestId, cancel);

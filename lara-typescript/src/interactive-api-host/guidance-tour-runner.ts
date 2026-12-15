@@ -32,6 +32,15 @@ export interface IGuidanceTourRunnerOptions {
   beforeStep?: GuidanceTourStepCheck;
 }
 
+// A drawer whose cleanup throws must not keep the tour from settling or the caller of cancel() from returning.
+const endHostStep = (hostStep: IHostGuidanceStep) => {
+  try {
+    hostStep.end();
+  } catch {
+    return;
+  }
+};
+
 interface ITourRun {
   canceled: boolean;
   endStep: () => void;
@@ -48,9 +57,14 @@ export class GuidanceTourRunner {
 
   /** Starts a tour, canceling any tour still running. Always resolves, with how the tour ended. */
   public start(tour: IGuidanceTour): Promise<GuidanceTourEnd> {
-    this.cancel();
+    // The new run owns the runner before the old step is taken down, in case taking it down starts another tour.
+    const previous = this.run;
     const run: ITourRun = { canceled: false, endStep: () => undefined };
     this.run = run;
+    if (previous) {
+      previous.canceled = true;
+      previous.endStep();
+    }
     return this.runSteps(tour, run).then(end => {
       if (this.run === run) {
         this.run = undefined;
@@ -145,13 +159,14 @@ export class GuidanceTourRunner {
     }
     // The drawer may cancel the tour, or start another, before it returns.
     if (run.canceled) {
-      hostStep.end();
+      hostStep.finished.then(undefined, () => undefined);
+      endHostStep(hostStep);
       return Promise.resolve<GuidanceStepEnd>({ status: "ended" });
     }
     return new Promise<GuidanceStepEnd>(resolve => {
       run.endStep = () => {
-        hostStep.end();
         resolve({ status: "ended" });
+        endHostStep(hostStep);
       };
       hostStep.finished.then(resolve, () => resolve({ status: "unsupported" }));
     });

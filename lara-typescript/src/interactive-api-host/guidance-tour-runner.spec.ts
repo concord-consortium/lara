@@ -223,6 +223,56 @@ describe("GuidanceTourRunner", () => {
     });
   });
 
+  describe("a drawer whose end() throws", () => {
+    const throwingEnd = () => { throw new Error("cannot clean up"); };
+
+    it("still lets cancel() return and the tour resolve canceled", async () => {
+      const runner = new GuidanceTourRunner(manager, {
+        showHostStep: () => ({ finished: new Promise<GuidanceStepEnd>(() => undefined), end: throwingEnd })
+      });
+      const end = runner.start({ tourId: "t", steps: [hostStep] });
+      await flush();
+      expect(() => runner.cancel()).not.toThrow();
+      await expect(end).resolves.toEqual({ status: "canceled", index: 0 });
+    });
+
+    it("still resolves canceled when the drawer cancels before returning and finished rejects", async () => {
+      let runner: GuidanceTourRunner;
+      const draw = (): IHostGuidanceStep => {
+        runner.cancel();
+        return { finished: Promise.reject(new Error("gone")), end: throwingEnd };
+      };
+      runner = new GuidanceTourRunner(manager, { showHostStep: draw });
+      await expect(runner.start({ tourId: "t", steps: [hostStep] })).resolves.toEqual({ status: "canceled", index: 0 });
+    });
+  });
+
+  it("runs only one tour when taking the old step down starts another", async () => {
+    const shown: string[] = [];
+    let runner: GuidanceTourRunner;
+    let nested: Promise<any> | undefined;
+    const draw = (step: IGuidanceTourStep, position: IGuidanceTourPosition): IHostGuidanceStep => {
+      shown.push(position.tourId);
+      const end = () => {
+        if (position.tourId === "first") {
+          nested = runner.start({ tourId: "nested", steps: [hostStep] });
+        }
+      };
+      return { finished: new Promise<GuidanceStepEnd>(() => undefined), end };
+    };
+    runner = new GuidanceTourRunner(manager, { showHostStep: draw });
+    const first = runner.start({ tourId: "first", steps: [hostStep] });
+    await flush();
+    const second = runner.start({ tourId: "second", steps: [hostStep] });
+    await expect(first).resolves.toEqual({ status: "canceled", index: 0 });
+    await expect(second).resolves.toEqual({ status: "canceled", index: 0 });
+    await flush();
+    expect(shown).toEqual(["first", "nested"]);
+    expect(runner.running).toBe(true);
+    runner.cancel();
+    await expect(nested).resolves.toEqual({ status: "canceled", index: 0 });
+  });
+
   it("starting a second tour resolves the first canceled and runs the second", async () => {
     const runner = new GuidanceTourRunner(manager);
     const first = runner.start({ tourId: "t1", steps: [stepA] });

@@ -51,6 +51,38 @@ describe("AiManager", () => {
     jest.useRealTimers();
   });
 
+  it("detaches the old phone when an id is added again with another phone", () => {
+    const oldPhone = new MockPhone();
+    manager.addInteractive("a", oldPhone);
+    manager.addInteractive("a", phone);
+    expect(oldPhone.listenerNames).toEqual([]);
+    oldPhone.fakeMessage("aiActions", { actions: [setWind] });
+    expect(manager.getActions("a")).toEqual([]);
+    manager.removeInteractive("a");
+    expect(phone.listenerNames).toEqual([]);
+  });
+
+  it("passes the host only the protocol's fields of a turn and an action result", async () => {
+    const onTurnRequest = jest.fn((): AiTurnDecision => ({ turnId: "t1" }));
+    manager = new AiManager({ onTurnRequest });
+    ready();
+    const wire = JSON.parse(
+      '{"__proto__": {"injected": true}, "requestId": 7, "targetId": "help", "replyTo": "chat", "extra": 1}');
+    phone.fakeMessage("startAiTurn", wire);
+    await flush();
+    const request = (onTurnRequest.mock.calls[0] as any[])[1];
+    expect(Object.getPrototypeOf(request)).toBe(Object.prototype);
+    expect(request).toEqual({ targetId: "help", replyTo: "chat" });
+    expect(Object.keys(request).sort()).toEqual(["replyTo", "targetId"]);
+
+    const action = manager.requestAction("a", { name: "setWind", parameters: {} });
+    phone.fakeMessage("aiActionResult", JSON.parse(
+      `{"__proto__": {"injected": true}, "hostRequestId": "${action.hostRequestId}", "status": "declined", "x": 1}`));
+    const result = await action.result;
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(Object.keys(result)).toEqual(["status"]);
+  });
+
   it("registers exactly the five AI messages", () => {
     manager.addInteractive("a", phone);
     expect(phone.listenerNames).toEqual(["aiActionResult", "aiActions", "aiContext", "aiReplyStatus", "startAiTurn"]);

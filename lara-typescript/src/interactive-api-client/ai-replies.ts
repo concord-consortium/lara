@@ -7,6 +7,8 @@ export type AiReplyListener = (reply: IAiReplyMessage) => void;
  * for, once each. Replies for other turns (one the client timed out on, or one from before a reload) are dropped.
  */
 export class AiReplyRouter {
+  /** Whether the client's aiReply phone listener is registered; owned by the api helpers. */
+  public receiving = false;
   private turnIds = new Set<string>();
   private listeners: AiReplyListener[] = [];
 
@@ -16,6 +18,10 @@ export class AiReplyRouter {
 
   public get hasListeners() {
     return this.listeners.length > 0;
+  }
+
+  public get awaitingReplies() {
+    return this.turnIds.size > 0;
   }
 
   public add(listener: AiReplyListener) {

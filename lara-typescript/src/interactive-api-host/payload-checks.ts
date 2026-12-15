@@ -15,18 +15,42 @@ const isString = (v: unknown): v is string => typeof v === "string";
 const isOptionalString = (v: unknown) => v === undefined || isString(v);
 const isKey = (record: Record<string, true>, v: unknown) =>
   isString(v) && Object.prototype.hasOwnProperty.call(record, v);
+// Walks the list by index, so a hole fails and a payload's own properties cannot stand in for array methods.
+const isListOf = (v: unknown, check: (item: any) => boolean): v is any[] => {
+  if (!Array.isArray(v)) {
+    return false;
+  }
+  for (let i = 0; i < v.length; i++) {
+    if (!(i in v) || !check(v[i])) {
+      return false;
+    }
+  }
+  return true;
+};
+const hasUniqueKeys = (items: any[], key: string) => {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item[key])) {
+      return false;
+    }
+    seen.add(item[key]);
+  }
+  return true;
+};
 
 export const isGuidanceTargetsMessage = (v: unknown): v is IGuidanceTargetsMessage =>
-  isObject(v) && Array.isArray(v.targets) &&
-  v.targets.every((t: unknown) => isObject(t) && isString(t.id) && isString(t.label) && typeof t.visible === "boolean");
+  isObject(v) &&
+  isListOf(v.targets, t => isObject(t) && isString(t.id) && isString(t.label) && typeof t.visible === "boolean") &&
+  hasUniqueKeys(v.targets, "id");
 
 export const isGuidanceStepStatusMessage = (v: unknown): v is IGuidanceStepStatusMessage =>
   isObject(v) && isString(v.stepId) && isKey(stepStatuses, v.status) && isOptionalString(v.reason);
 
 export const isAiActionsMessage = (v: unknown): v is IAiActionsMessage =>
-  isObject(v) && Array.isArray(v.actions) &&
-  v.actions.every((a: unknown) => isObject(a) && isString(a.name) && isString(a.label) &&
-    isOptionalString(a.description) && isObject(a.parameters));
+  isObject(v) &&
+  isListOf(v.actions, a => isObject(a) && isString(a.name) && isString(a.label) &&
+    isOptionalString(a.description) && isObject(a.parameters)) &&
+  hasUniqueKeys(v.actions, "name");
 
 const isAiRunState = (v: unknown): v is IAiRunState => {
   if (!isObject(v) || !isKey(runStates, v.state)) {
@@ -52,8 +76,7 @@ export const isStartAiTurnRequest = (v: unknown): v is IStartAiTurnRequest =>
 
 export const isAiActionResultMessage = (v: unknown): v is IAiActionResultMessage =>
   isObject(v) && isString(v.hostRequestId) && isKey(actionStatuses, v.status) && isOptionalString(v.reason) &&
-  (v.changes === undefined ||
-    (Array.isArray(v.changes) && v.changes.every((c: unknown) => isObject(c) && isString(c.field))));
+  (v.changes === undefined || isListOf(v.changes, c => isObject(c) && isString(c.field)));
 
 export const isAiReplyStatusMessage = (v: unknown): v is IAiReplyStatusMessage =>
   isObject(v) && isString(v.turnId) && typeof v.shown === "boolean";

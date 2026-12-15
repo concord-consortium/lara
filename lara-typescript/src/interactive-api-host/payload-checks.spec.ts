@@ -13,14 +13,20 @@ const expectRows = (check: Check, valid: unknown[], invalid: Array<[string, unkn
 describe("payload checks", () => {
   it("checks guidanceTargets", () => {
     const target = { id: "wind", label: "Wind", visible: true };
-    expectRows(isGuidanceTargetsMessage, [{ targets: [target] }, { targets: [] }], [
+    expectRows(isGuidanceTargetsMessage, [
+      { targets: [target] }, { targets: [] }, { targets: Object.assign([target], { every: 1 }) }
+    ], [
       ["targets missing", {}],
       ["targets as an object", { targets: { wind: target } }],
       ["id missing", { targets: [{ label: "Wind", visible: true }] }],
       ["id a number", { targets: [{ ...target, id: 1 }] }],
       ["label missing", { targets: [{ id: "wind", visible: true }] }],
       ["visible a string", { targets: [{ ...target, visible: "yes" }] }],
-      ["target null", { targets: [null] }]
+      ["target null", { targets: [null] }],
+      ["duplicate ids", { targets: [target, { ...target, label: "Other" }] }],
+      ["a hole", { targets: [ , target] }],
+      ["duplicate __proto__ ids", JSON.parse(
+        '{"targets":[{"id":"__proto__","label":"a","visible":true},{"id":"__proto__","label":"b","visible":true}]}')]
     ]);
   });
 
@@ -49,7 +55,11 @@ describe("payload checks", () => {
       ["label a number", { actions: [{ ...action, label: 1 }] }],
       ["description a number", { actions: [{ ...action, description: 1 }] }],
       ["parameters missing", { actions: [{ ...action, parameters: undefined }] }],
-      ["parameters an array", { actions: [{ ...action, parameters: [] }] }]
+      ["parameters an array", { actions: [{ ...action, parameters: [] }] }],
+      ["duplicate names", { actions: [action, { ...action, label: "Other" }] }],
+      ["a hole", { actions: [ , action] }],
+      ["duplicate __proto__ names", JSON.parse(
+        '{"actions":[{"name":"__proto__","label":"a","parameters":{}},{"name":"__proto__","label":"b","parameters":{}}]}')]
     ]);
   });
 
@@ -116,7 +126,8 @@ describe("payload checks", () => {
       ["status out of list", { hostRequestId: "h1", status: "done" }],
       ["reason a number", { hostRequestId: "h1", status: "refused", reason: 1 }],
       ["changes as an object", { ...result, changes: { wind: 3 } }],
-      ["change without a field", { ...result, changes: [{ to: 3 }] }]
+      ["change without a field", { ...result, changes: [{ to: 3 }] }],
+      ["a hole in changes", { ...result, changes: [ , { field: "wind" }] }]
     ]);
   });
 

@@ -787,6 +787,23 @@ describe("api", () => {
       await expect(promise).resolves.toEqual({ turnId: "t1" });
     });
 
+    it("forgets a turn timed out before initInteractive and posts nothing when it arrives", async () => {
+      jest.useFakeTimers();
+      const emitter = (getClient().managedState as any).emitter;
+      const before = emitter.listenerCount("initInteractive");
+      const result = jest.fn();
+      api.startAiTurn(turnOptions, 1000).then(result);
+      api.startAiTurn(turnOptions, 1000);
+      expect(emitter.listenerCount("initInteractive")).toBe(before + 2);
+      jest.advanceTimersByTime(1000);
+      await flush();
+      expect(result).toHaveBeenCalledWith({ error: "unavailable" });
+      expect(emitter.listenerCount("initInteractive")).toBe(before);
+      fakeInit(runtimeWithAi);
+      await flush();
+      expect(postedOfType("startAiTurn")).toEqual([]);
+    });
+
     it("resolves unavailable after the timeout and ignores a late answer", async () => {
       jest.useFakeTimers();
       fakeInit(runtimeWithAi);
@@ -843,6 +860,25 @@ describe("api", () => {
       expect(mockedPhone.listenerMessages).not.toContain("aiReply");
       api.addAiReplyListener(listener);
       expect(mockedPhone.listenerMessages).toContain("aiReply");
+    });
+
+    it("keeps receiving while a reply is owed, so a listener added mid-turn gets it and nothing is left", async () => {
+      fakeInit(runtimeWithAi);
+      await startAndAnswer(turnOptions, { turnId: "t1" });
+      expect(mockedPhone.listenerMessages).toContain("aiReply");
+      const first = jest.fn();
+      api.addAiReplyListener(first);
+      await startAndAnswer(turnOptions, { turnId: "t2" });
+      api.removeAiReplyListener(first);
+      expect(mockedPhone.listenerMessages).toContain("aiReply");
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t2", text: "Unheard." } });
+      const second = jest.fn();
+      api.addAiReplyListener(second);
+      mockedPhone.fakeServerMessage({ type: "aiReply", content: { turnId: "t1", text: "Owed." } });
+      expect(second).toHaveBeenCalledWith({ turnId: "t1", text: "Owed." });
+      api.removeAiReplyListener(second);
+      expect(getClient().aiReplies.awaitingReplies).toBe(false);
+      expect(mockedPhone.listenerMessages).not.toContain("aiReply");
     });
 
     it("keeps delivering to the other listeners when one of several is removed", async () => {
@@ -927,6 +963,26 @@ describe("api", () => {
       });
       await flush();
       expect(handler).not.toHaveBeenCalled();
+      expect(postedOfType("aiActionResult")).toEqual([]);
+    });
+
+    it("still cancels a pending action after its handler is removed", async () => {
+      let finish: (result: api.AiActionResult) => void = () => undefined;
+      const onCancel = jest.fn();
+      api.setAiActionHandler((request, cancellation) => {
+        cancellation.onCancel(onCancel);
+        return new Promise(resolve => finish = resolve);
+      });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      api.setAiActionHandler();
+      expect(mockedPhone.listenerMessages).not.toContain("aiAction");
+      mockedPhone.fakeServerMessage({ type: "cancelAiAction", content: { hostRequestId: "h1" } });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      finish({ status: "applied", changes: [] });
+      await flush();
       expect(postedOfType("aiActionResult")).toEqual([]);
     });
 

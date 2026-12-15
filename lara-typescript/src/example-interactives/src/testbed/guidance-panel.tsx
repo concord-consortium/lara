@@ -101,7 +101,9 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
     setTargets(current => current.map(t => t.id === id ? { ...t, visible: true } : t));
     setHeld(false);
   };
+  const isVisible = (id: string) => !!targets.find(t => t.id === id)?.visible;
   const handleSampleButton = () => handleTargetAction("sample-button");
+  const handleHiddenButton = () => handleTargetAction("sample-hidden");
   const handleSlider = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSlider(Number(e.target.value));
     handleTargetAction("sample-slider");
@@ -141,9 +143,15 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
         (steps on hidden targets are always held)
       </label>
       <div className="padded">
-        <button style={outlined("sample-button")} onClick={handleSampleButton}>Sample button</button>
-        <input type="range" aria-label="Sample slider" min={0} max={10} value={slider} style={{ ...outlined("sample-slider"), marginLeft: 10 }}
-          onChange={handleSlider} />
+        {isVisible("sample-button") &&
+          <button style={outlined("sample-button")} onClick={handleSampleButton}>Sample button</button>}
+        {isVisible("sample-slider") &&
+          <input type="range" aria-label="Sample slider" min={0} max={10} value={slider}
+            style={{ ...outlined("sample-slider"), marginLeft: 10 }} onChange={handleSlider} />}
+        {isVisible("sample-hidden") &&
+          <button style={{ ...outlined("sample-hidden"), marginLeft: 10 }} onClick={handleHiddenButton}>
+            Hidden sample
+          </button>}
       </div>
       {step &&
         <div className="padded" style={{ border: "1px solid #888", margin: "5px 0" }}>
@@ -157,7 +165,7 @@ export const GuidancePanel: React.FC<Props> = ({ initMessage }) => {
           {target && !target.visible && <button onClick={handleBringIntoView}>Bring into view</button>}
           <div>
             <button onClick={handleWait} disabled={!held}>Wait</button>
-            <button onClick={handleShown}>Shown</button>
+            <button onClick={handleShown} disabled={!target?.visible}>Shown</button>
             <button onClick={handleNext}>{isLast ? "Done" : "Next"}</button>
             <button onClick={handleClose}>Close</button>
             <button onClick={handleReplace}>Replace</button>

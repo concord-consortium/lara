@@ -270,7 +270,7 @@ Advertise support via `supportedFeatures` (from the interactive) and `hostFeatur
 `AiManager.addInteractive` in your `ParentEndpoint` connect callback (§2), which runs
 again whenever the interactive reloads its page (each iframe-phone `hello`). A second
 call for the same id means the interactive reloaded: the manager resets it and settles
-anything pending for it.
+anything pending for it, and stops listening to the old phone if the call passes a new one.
 
 **Container interactives.** An interactive that embeds others (question-interactives'
 side-by-side, carousel, scaffolded question and full-screen wrapper) is the host its

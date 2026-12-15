@@ -361,6 +361,8 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
 
 `api.ts` gains an import of `inIframe` from `./in-frame` (today only `client.ts:9` imports it). `api.spec.ts` mocks that module as a constant `true` (`:19-21`), which cannot express "outside an iframe", so this step changes the mock to a settable function, adapted from `client.spec.ts:9`: `const inIframe = jest.fn(() => true); jest.mock("./in-frame", () => ({ inIframe: () => inIframe() }));`, with `inIframe.mockReturnValueOnce(false)` in the one test that needs it. The existing tests are unaffected (the default stays `true`).
 
+Beyond the code above, in the code as built: `startAiTurn` waits for `initInteractive` with a `managedState` listener it removes on timeout, so a turn timed out before init leaves nothing behind; the `aiReply` phone listener stays registered while anyone listens or a reply is still owed (`syncAiReplyReceiver`), so every owed reply is consumed, and one that arrives after its listener was swapped reaches the new listener; and `setAiActionHandler` keeps the `cancelAiAction` listener while requests are still being handled, so a request stays cancelable after its handler is replaced or removed.
+
 Tests (fake timers where a timeout matters):
 - `startAiTurn` outside an iframe resolves `{error: "unavailable"}` with no message posted (catches dropping the iframe check, which would wait on an init message that never comes).
 - With a runtime init message whose `hostFeatures` lacks `aiConversation`, one with no `hostFeatures` at all (as `api.spec.ts`'s own fake init messages are), and one in `authoring` mode: resolves `unavailable` at once, posts nothing (the second catches reading `hostFeatures.aiConversation` without `?.`, which throws inside the `then` and leaves the turn waiting out its timeout).
@@ -532,6 +534,8 @@ export const isAiActionResultMessage = (v: unknown): v is IAiActionResultMessage
 export const isAiReplyStatusMessage = (v: unknown): v is IAiReplyStatusMessage =>
   isObject(v) && isString(v.turnId) && typeof v.shown === "boolean";
 ```
+
+Beyond the code above: the list checks walk each list by index (`isListOf`), so a hole fails and a payload's own properties cannot replace array methods, and `guidanceTargets` and `aiActions` reject duplicate target ids and action names.
 
 Tests:
 - `PendingRequests`: `stopTimer` leaves a request pending past its timeout (fake timers) and a later `settle` resolves it; `stopTimer` on an unknown id returns false. Ids differ; settling by id, by timeout (fake timers) and per interactive each resolve with their outcome; `settleAll` leaves another interactive's request pending; a second `settle` returns false and does not re-resolve; a timeout after `settle` does nothing (catches not clearing the timer); `settle` with another interactive's id as `fromInteractiveId` returns false and leaves the request pending, and with the right one settles it (catches dropping the owner check).
@@ -770,6 +774,8 @@ export class GuidanceManager {
 
 A `completed` or `dismissed` that arrives without a `shown` first settles the promise as `shown` and then reports the status (R12): a step completed without `shown` was seen, and one dismissed without it was closed before it was drawn, which ends it the same way.
 
+Beyond the code above: `addInteractive` with another phone for an id already registered removes the listeners from the old phone.
+
 Tests, with a mock phone (`post`, `addListener` that records handlers by name, `removeListener`) as in `focus-manager.spec.ts:3-11`, and fake timers:
 - `addInteractive` registers exactly `guidanceTargets` and `guidanceStepStatus` (catches a listener on `supportedFeatures` or any existing message).
 - Targets: a valid list is stored and reported through `onTargetsChange`; an invalid one is dropped with no callback; a second `addInteractive` empties the stored list and reports `[]`.
@@ -961,6 +967,8 @@ export class GuidanceTourRunner {
 ```
 
 A step in the tour carries no `tour` field: the runner fills it from the step's index and the tour's length, so a tour's positions cannot disagree with its steps. The runner never looks at targets itself; the manager settles an undeclared target as `cannotShow` with `unknownTarget`.
+
+Beyond the code above: `start()` registers the new run before taking the old step down, so a drawer's `end()` that starts another tour cannot leave two tours running, and a drawer's `end()` that throws neither stops the tour from settling nor makes `cancel()` throw.
 
 Tests, with the same mock phone as the manager's and a drawer that records each host step and settles it on demand:
 - A three-step tour (interactive `a`, a host step, interactive `b`) runs in order: each posted step carries `tour: {tourId, index, count}` and no `interactiveId`, the host step reaches the drawer with its position, and the tour resolves `completed` with `running` false afterwards.
@@ -1221,6 +1229,8 @@ export class AiManager {
 }
 ```
 
+Beyond the code above: `addInteractive` with another phone for an id already registered removes the listeners from the old phone, and the turn request and action result handed to the host are built from the protocol's top-level fields only, so unknown top-level fields (an own `__proto__` included) never reach the host; `context` and each change entry pass through as received.
+
 Tests (mock phone and fake timers as for the guidance manager; the turn handler is a `jest.fn` returning a value or a promise):
 - `addInteractive` registers exactly the four AI messages (catches a listener on `supportedFeatures` or `customMessage`).
 - Actions and context: valid payloads stored and reported; invalid ones dropped; a turn's `context` replaces the stored context; a reload and a `removeInteractive` each clear both and report `[]` and `undefined`.
@@ -1332,7 +1342,7 @@ The AI manager step's first test becomes "registers exactly the five AI messages
 
 Testbed `GuidancePanel` (runtime mode only):
 - Shows `hostFeatures.guidance`.
-- A small editable list of three sample targets (`sample-button`, `sample-slider`, `sample-hidden`), each with a visible checkbox, sent with `setGuidanceTargets` on mount and on every change. `sample-button` and `sample-slider` are real controls the step outlines.
+- A small editable list of three sample targets (`sample-button`, `sample-slider`, `sample-hidden`), each with a visible checkbox, sent with `setGuidanceTargets` on mount and on every change. Each sample target is a real control the step outlines, rendered only while its visible box is ticked; Shown is disabled for a step whose target is not visible.
 - The active step (from `addGuidanceStepListener`) is drawn as an outline on its target plus a box with title, text, tour position and the advance mode. A step arrives undrawn when a "Hold new steps undrawn" box is checked or its target is hidden, since `waiting` and `cannotShow` are only legal before `shown`. Buttons: Wait (`waiting`, enabled while the step is undrawn), Shown (draws a held step, which sends `shown`; `shown` is also sent automatically when a step is drawn, and the button resends it on a drawn step for repeat testing), Next/Done (`completed`), Close (`dismissed`), Replace (`dismissed` with reason `replaced`, as when an interactive's own coach marks take over), and Cannot show with a reason field. A step for a hidden target offers "bring into view", which ticks its visible box, resends targets and draws the step. `endGuidanceStep` clears the box. For `advance: "targetAction"`, clicking the target reports `completed`.
 - A log of every guidance message in and out.
 

@@ -31,6 +31,7 @@ export interface IGuidanceManagerOptions {
   onStepStatus?: (interactiveId: string, status: IGuidanceStepStatusMessage) => void;
 }
 export const defaultGuidanceStepTimeout = 5000; // ms
+const guidanceListenedMessages = ["guidanceTargets", "guidanceStepStatus"];
 
 interface IGuidanceInteractive {
   phone: IInteractivePhone;
@@ -62,6 +63,9 @@ export class GuidanceManager {
   public addInteractive(interactiveId: string, phone: IInteractivePhone) {
     const previous = this.interactives.get(interactiveId);
     this.settleAll(interactiveId);
+    if (previous && previous.phone !== phone) {
+      guidanceListenedMessages.forEach(message => previous.phone.removeListener(message));
+    }
     this.interactives.set(interactiveId, { phone, supported: false, targets: [] });
     if (previous && previous.targets.length > 0) {
       this.options.onTargetsChange?.(interactiveId, []);
@@ -76,8 +80,7 @@ export class GuidanceManager {
       return;
     }
     this.settleAll(interactiveId);
-    entry.phone.removeListener("guidanceTargets");
-    entry.phone.removeListener("guidanceStepStatus");
+    guidanceListenedMessages.forEach(message => entry.phone.removeListener(message));
     this.interactives.delete(interactiveId);
     if (entry.targets.length > 0) {
       this.options.onTargetsChange?.(interactiveId, []);

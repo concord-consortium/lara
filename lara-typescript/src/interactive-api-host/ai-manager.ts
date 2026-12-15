@@ -67,6 +67,9 @@ export class AiManager {
   public addInteractive(interactiveId: string, phone: IInteractivePhone) {
     const previous = this.interactives.get(interactiveId);
     this.settleAll(interactiveId);
+    if (previous && previous.phone !== phone) {
+      aiListenedMessages.forEach(message => previous.phone.removeListener(message));
+    }
     const generation = this.nextGeneration++;
     this.interactives.set(interactiveId, { phone, generation, supported: false, actions: [] });
     if (previous?.actions.length) {
@@ -83,8 +86,14 @@ export class AiManager {
     phone.addListener("startAiTurn", (content?: unknown) => this.handleTurn(interactiveId, generation, content));
     phone.addListener("aiActionResult", (content?: unknown) => {
       if (isAiActionResultMessage(content)) {
-        const { hostRequestId, ...result } = content;
-        this.actionRequests.settle(hostRequestId, result, interactiveId);
+        const result: AiActionOutcome = { status: content.status };
+        if (content.reason !== undefined) {
+          result.reason = content.reason;
+        }
+        if (content.changes !== undefined) {
+          result.changes = content.changes;
+        }
+        this.actionRequests.settle(content.hostRequestId, result, interactiveId);
       }
     });
     phone.addListener("aiReplyStatus", (content?: unknown) => this.handleReplyStatus(interactiveId, content));
@@ -254,7 +263,15 @@ export class AiManager {
     if (!isStartAiTurnRequest(content)) {
       return;
     }
-    const { requestId, ...request } = content;
+    // Built field by field, so top-level fields the protocol does not define never reach the host.
+    const { requestId } = content;
+    const request: AiTurnRequest = { targetId: content.targetId, replyTo: content.replyTo };
+    if (content.text !== undefined) {
+      request.text = content.text;
+    }
+    if (content.context !== undefined) {
+      request.context = content.context;
+    }
     if (request.context) {
       this.handleContext(interactiveId, { context: request.context });
     }
