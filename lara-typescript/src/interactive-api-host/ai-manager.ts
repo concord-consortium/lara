@@ -49,6 +49,15 @@ interface IAiInteractive {
   run?: IAiRunState;
 }
 
+// Any thrown value gives a message, even one String() cannot convert.
+const errorMessage = (e: unknown) => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return "The turn handler failed.";
+  }
+};
+
 const aiListenedMessages = ["aiActions", "aiContext", "startAiTurn", "aiActionResult", "aiReplyStatus"];
 
 /**
@@ -321,7 +330,7 @@ export class AiManager {
         ? await this.options.onTurnRequest(interactiveId, request)
         : { error: "unavailable" };
     } catch (e) {
-      decision = { error: "failed", message: e instanceof Error ? e.message : String(e) };
+      decision = { error: "failed", message: errorMessage(e) };
     }
     const entry = this.interactives.get(interactiveId);
     if (!entry || entry.generation !== generation) {

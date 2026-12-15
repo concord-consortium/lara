@@ -533,6 +533,11 @@ describe("AiManager", () => {
       manager = new AiManager({ onTurnRequest: () => Promise.reject("down") });
       ready();
       expect(await startTurn()).toEqual([{ requestId: 7, error: "failed", message: "down" }]);
+
+      phone.posts = [];
+      manager = new AiManager({ onTurnRequest: () => Promise.reject(Object.create(null)) });
+      ready();
+      expect(await startTurn()).toEqual([{ requestId: 7, error: "failed", message: "The turn handler failed." }]);
     });
 
     it("passes the turn's targetId to the handler as sent", async () => {
