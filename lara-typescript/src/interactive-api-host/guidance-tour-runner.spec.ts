@@ -31,7 +31,6 @@ interface IDrawnStep {
   fail: () => void;
 }
 
-// A drawer that records each host step and settles it on demand.
 const createDrawer = () => {
   const drawn: IDrawnStep[] = [];
   const draw = jest.fn((step: IGuidanceTourStep, position: IGuidanceTourPosition): IHostGuidanceStep => {

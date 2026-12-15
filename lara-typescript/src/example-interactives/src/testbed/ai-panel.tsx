@@ -248,8 +248,9 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
       {turnResult && <div>Acknowledgment: {turnResult}</div>}
       {reply &&
         <div>
-          Reply (turn {reply.turnId}): {reply.text !== undefined ? <BoldText text={reply.text} />
-            : reply.noReply ? "no reply" : `error: ${reply.error}`}
+          Reply (turn {reply.turnId}):{" "}
+          <span className="pre">{reply.text !== undefined ? <BoldText text={reply.text} />
+            : reply.noReply ? "no reply" : `error: ${reply.error}`}</span>
           {reply.text !== undefined &&
             <span>
               <button onClick={handleShown}>Shown</button>

@@ -69,6 +69,7 @@ import {
 import { getClient } from "./client";
 import { inIframe } from "./in-frame";
 import { AiReplyListener } from "./ai-replies";
+export { AiReplyListener } from "./ai-replies";
 import { v4 as uuidv4 } from "uuid";
 import { PubSubChannel } from "./pubsub";
 

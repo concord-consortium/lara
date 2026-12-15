@@ -433,6 +433,27 @@ describe("AiManager", () => {
       expect(phone.postsOf("aiReply")).toEqual([]);
     });
 
+    it("forgets a reloaded or removed interactive's turns and unreported replies", async () => {
+      const phoneB = new MockPhone();
+      let next = 1;
+      manager = new AiManager({ onTurnRequest: () => ({ turnId: `t${next++}` }) });
+      ready();
+      ready("b", phoneB);
+      await startTurn();
+      await startTurn();
+      phoneB.fakeMessage("startAiTurn", turn(7));
+      await flush();
+      manager.sendReply("t1", { text: "Because." });
+      const internals = manager as any;
+      expect(internals.turns.size).toBe(2);
+      expect(internals.repliesAwaitingStatus.size).toBe(1);
+      manager.addInteractive("a", phone);
+      expect(Array.from(internals.turns.keys())).toEqual(["t3"]);
+      expect(internals.repliesAwaitingStatus.size).toBe(0);
+      manager.removeInteractive("b");
+      expect(internals.turns.size).toBe(0);
+    });
+
     it("refuses an old turn's reply after removeInteractive and addInteractive of the same id", async () => {
       accepting();
       await startTurn();

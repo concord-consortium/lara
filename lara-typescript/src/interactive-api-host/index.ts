@@ -6,3 +6,4 @@ export * from "./focus-manager";
 export * from "./guidance-manager";
 export * from "./guidance-tour-runner";
 export * from "./ai-manager";
+export * from "./interactive-phone";

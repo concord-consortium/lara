@@ -915,6 +915,21 @@ describe("api", () => {
       ]);
     });
 
+    it("stops answering aiAction and cancelAiAction when the handler is removed", async () => {
+      const handler = jest.fn(() => ({ status: "declined" as const }));
+      api.setAiActionHandler(handler);
+      expect(mockedPhone.listenerMessages).toContain("aiAction");
+      api.setAiActionHandler();
+      expect(mockedPhone.listenerMessages).not.toContain("aiAction");
+      expect(mockedPhone.listenerMessages).not.toContain("cancelAiAction");
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {} }
+      });
+      await flush();
+      expect(handler).not.toHaveBeenCalled();
+      expect(postedOfType("aiActionResult")).toEqual([]);
+    });
+
     it("trips a pending action's cancellation and never sends its result", async () => {
       let finish: (result: api.AiActionResult) => void = () => undefined;
       const cancellations: api.IAiActionCancellation[] = [];

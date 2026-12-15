@@ -122,7 +122,7 @@ Tests (each names what it catches):
 **Summary**: The interactive side of the AI API (R9, R15 to R19, R34, R35): declare actions, push and answer context with an optional run state, start a turn (optionally naming its target) with its fast fallbacks, receive replies (text, no reply, or an error) only for its own turns and report whether each was shown, answer action requests.
 
 **Files affected**:
-- `interactive-api-client/ai-replies.ts` (new): the reply router the `Client` owns
+- `interactive-api-client/ai-replies.ts` (new): the reply router the `Client` owns; `api.ts` re-exports its `AiReplyListener`, the type the reply listener helpers take
 - `interactive-api-client/client.ts`: two fields, `public aiReplies = new AiReplyRouter()` and `public aiActionCancels = new Map<string, () => void>()` (the pending actions' cancel functions, by `hostRequestId`), so both reset with the `Client`
 - `interactive-api-client/api.ts`: the helpers
 - `interactive-api-client/ai-replies.spec.ts` (new), `interactive-api-client/api.spec.ts`: tests, and the `in-frame` mock made settable per test
@@ -383,7 +383,7 @@ Tests (fake timers where a timeout matters):
 **Summary**: The two pieces both host managers share (R23 to R25): a pending map with per-request timeouts and per-interactive settling, and shape checks for every interactive-to-host payload. One copy each, used by both managers. The `PendingRequests` code below was compiled under this repo's ES5 settings, linted and run against fake timers as throwaway code before this plan was written.
 
 **Files affected**:
-- `interactive-api-host/interactive-phone.ts` (new): the phone slice the managers need
+- `interactive-api-host/interactive-phone.ts` (new): the phone slice the managers need, exported from `index.ts` since `addInteractive` takes it
 - `interactive-api-host/focus-manager.ts`: `IFocusPhone` becomes an alias of `IInteractivePhone`, so the slice is defined once
 - `interactive-api-host/pending-requests.ts` (new), `interactive-api-host/payload-checks.ts` (new)
 - `interactive-api-host/pending-requests.spec.ts`, `interactive-api-host/payload-checks.spec.ts` (new)
@@ -1262,7 +1262,7 @@ export type AiReplyContent = { text: string } | { noReply: true } | { error: AiR
 const aiListenedMessages = ["aiActions", "aiContext", "startAiTurn", "aiActionResult", "aiReplyStatus"];
 
 // AiManager gains a map of replies sent with text that await a status:
-  private shownReplies = new Map<string, { interactiveId: string; generation: number }>();
+  private repliesAwaitingStatus = new Map<string, { interactiveId: string; generation: number }>();
 
 // addInteractive and removeInteractive: beside the onContextChange call for the previous entry,
     if (previous?.run) {                       // entry.run in removeInteractive
@@ -1277,8 +1277,11 @@ const aiListenedMessages = ["aiActions", "aiContext", "startAiTurn", "aiActionRe
 
 // sendReply, after posting aiReply:
     if ("text" in reply) {
-      this.shownReplies.set(turnId, turn);
+      this.repliesAwaitingStatus.set(turnId, turn);
     }
+
+// settleAll also deletes the interactive's entries from turns and repliesAwaitingStatus, which its generation
+// check would never match again, so a reload or removal leaves nothing behind.
 
 // handleContext: the run is kept until the next one, so a push without it leaves it as it was (R35).
     entry.context = content.context;
@@ -1297,12 +1300,12 @@ const aiListenedMessages = ["aiActions", "aiContext", "startAiTurn", "aiActionRe
       return;
     }
     const entry = this.interactives.get(interactiveId);
-    const reply = this.shownReplies.get(content.turnId);
+    const reply = this.repliesAwaitingStatus.get(content.turnId);
     // Generations are manager-wide, so a match also means the report came from the interactive that got the reply.
     if (!entry || !reply || reply.generation !== entry.generation) {
       return;
     }
-    this.shownReplies.delete(content.turnId);
+    this.repliesAwaitingStatus.delete(content.turnId);
     this.options.onReplyStatus?.(interactiveId, content);
   }
 ```

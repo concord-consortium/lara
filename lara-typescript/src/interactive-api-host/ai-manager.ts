@@ -55,8 +55,7 @@ const aiListenedMessages = ["aiActions", "aiContext", "startAiTurn", "aiActionRe
 export class AiManager {
   private interactives = new Map<string, IAiInteractive>();
   private turns = new Map<string, { interactiveId: string; generation: number }>();
-  // Replies sent with text whose aiReplyStatus has not arrived yet.
-  private shownReplies = new Map<string, { interactiveId: string; generation: number }>();
+  private repliesAwaitingStatus = new Map<string, { interactiveId: string; generation: number }>();
   private contextRequests = new PendingRequests<AiContextResult>();
   private actionRequests = new PendingRequests<AiActionOutcome>();
   // Manager-wide, so an id removed and added again never reuses a generation an old turn still holds.
@@ -187,7 +186,7 @@ export class AiManager {
     const message: IAiReplyMessage = { turnId, ...reply };
     entry.phone.post("aiReply", message);
     if ("text" in reply) {
-      this.shownReplies.set(turnId, turn);
+      this.repliesAwaitingStatus.set(turnId, turn);
     }
     return true;
   }
@@ -200,6 +199,15 @@ export class AiManager {
   private settleAll(interactiveId: string) {
     this.contextRequests.settleAll(interactiveId, { status: "gone" });
     this.actionRequests.settleAll(interactiveId, { status: "gone" });
+    [this.turns, this.repliesAwaitingStatus].forEach(map => {
+      const stale: string[] = [];
+      map.forEach((turn, turnId) => {
+        if (turn.interactiveId === interactiveId) {
+          stale.push(turnId);
+        }
+      });
+      stale.forEach(turnId => map.delete(turnId));
+    });
   }
 
   private handleActions(interactiveId: string, content: unknown) {
@@ -233,12 +241,12 @@ export class AiManager {
       return;
     }
     const entry = this.interactives.get(interactiveId);
-    const reply = this.shownReplies.get(content.turnId);
+    const reply = this.repliesAwaitingStatus.get(content.turnId);
     // Generations are manager-wide, so a match also means the report came from the interactive that got the reply.
     if (!entry || !reply || reply.generation !== entry.generation) {
       return;
     }
-    this.shownReplies.delete(content.turnId);
+    this.repliesAwaitingStatus.delete(content.turnId);
     this.options.onReplyStatus?.(interactiveId, content);
   }
 
