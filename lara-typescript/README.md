@@ -122,6 +122,23 @@ To publish a pre-release for testing, append `-pre.X` (e.g., `1.2.3-pre.1`) to t
 publish:interactive-api-client:beta
 ```
 
+The host helper package (`@concord-consortium/interactive-api-host`, version in
+[src/interactive-api-host/package.json](src/interactive-api-host/package.json)) publishes the same way, with
+`publish:interactive-api-host` and `publish:interactive-api-host:beta`. The webpack 4 build these scripts run needs
+`NODE_OPTIONS=--openssl-legacy-provider` on Node 17 and later. Check the result with
+`npm view @concord-consortium/lara-interactive-api dist-tags` (a prerelease moves `beta` and leaves `latest` alone).
+
+When a change to the protocol ships to consumers before it is final:
+
+- Publish it as `-pre.0` of both packages' next versions on `beta`, and later shape changes as `-pre.1`, `-pre.2`
+  and so on. Consumers pin a prerelease exactly, and use `yalc` (`npm run publish:interactive-api-client:yalc` and
+  `publish:interactive-api-host:yalc`) for local work before it is published.
+- Leave the `version` in any `hostFeatures` entry the change adds at `"1.0.0"` through the prereleases.
+- Publish the final versions from the same code once the last consumer is approved, then move each consumer from the
+  prerelease pin to the final version in its own small pull request.
+- Tag only final releases, never prereleases: `lara-interactive-api@v<version>` and
+  `interactive-api-host@v<version>` on the merge commit of the pull request that set the version.
+
 Check [src/interactive-api-client/README.md](src/interactive-api-client/README.md) to see how to use this package in external plugins.
 
 

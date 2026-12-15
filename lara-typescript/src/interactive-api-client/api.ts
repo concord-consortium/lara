@@ -47,9 +47,30 @@ import {
   IFocusEnterMessage,
   IFocusExitMessage,
   FocusExitMode,
-  IUnlockQuestionsMessage
+  IUnlockQuestionsMessage,
+  IGuidanceTarget,
+  IGuidanceTargetsMessage,
+  IShowGuidanceStepMessage,
+  IEndGuidanceStepMessage,
+  IGuidanceStepStatusMessage,
+  JsonObject,
+  IAiActionDeclaration,
+  IAiActionsMessage,
+  IAiRunState,
+  IAiContextMessage,
+  IGetAiContextMessage,
+  IStartAiTurnRequest,
+  IAiTurnStartedResponse,
+  IAiReplyMessage,
+  IAiReplyStatusMessage,
+  IAiActionRequest,
+  IAiActionResultMessage,
+  ICancelAiActionMessage
 } from "./types";
 import { getClient } from "./client";
+import { inIframe } from "./in-frame";
+import { AiReplyListener, callEach } from "./ai-replies";
+export { AiReplyListener } from "./ai-replies";
 import { v4 as uuidv4 } from "uuid";
 import { PubSubChannel } from "./pubsub";
 
@@ -605,4 +626,280 @@ export const addJobUpdateListener = (listener: (job: IJobInfo) => void): void =>
 
 export const removeJobUpdateListener = (listener: (job: IJobInfo) => void): void => {
   getClient().managedState.off("jobInfoReceived", listener);
+};
+
+// Guidance API
+
+/**
+ * Declares the interactive's guidance targets: the full list each time, replacing the last one. Send it after
+ * initInteractive arrives and again whenever a target's visibility changes.
+ */
+export const setGuidanceTargets = (targets: IGuidanceTarget[]) => {
+  const message: IGuidanceTargetsMessage = { targets };
+  getClient().post("guidanceTargets", message);
+};
+
+export const addGuidanceStepListener = (listener: (step: IShowGuidanceStepMessage) => void) =>
+  getClient().addListener("showGuidanceStep", listener);
+
+export const removeGuidanceStepListener = (listener: (step: IShowGuidanceStepMessage) => void) =>
+  getClient().removeListener("showGuidanceStep", undefined, listener);
+
+export const addEndGuidanceStepListener = (listener: (message: IEndGuidanceStepMessage) => void) =>
+  getClient().addListener("endGuidanceStep", listener);
+
+export const removeEndGuidanceStepListener = (listener: (message: IEndGuidanceStepMessage) => void) =>
+  getClient().removeListener("endGuidanceStep", undefined, listener);
+
+/**
+ * Reports a step's status: "shown" once it is drawn, then "completed" or "dismissed"; or "cannotShow" with a
+ * reason instead of drawing it. "waiting" first, before "shown", says the step is accepted but will be drawn later.
+ */
+export const reportGuidanceStepStatus = (status: IGuidanceStepStatusMessage) => {
+  getClient().post("guidanceStepStatus", status);
+};
+
+// AI API
+
+// Any thrown value gives a message, even one String() cannot convert.
+const errorMessage = (e: unknown, fallback: string) => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    return fallback;
+  }
+};
+
+export const setAiActions = (actions: IAiActionDeclaration[]) => {
+  const message: IAiActionsMessage = { actions };
+  getClient().post("aiActions", message);
+};
+
+/**
+ * Pushes the interactive's context, replacing what the host last received. An interactive with simulation runs
+ * passes its run state on each run change; the host keeps the last one it was given, so later pushes may leave it out.
+ */
+export const setAiContext = (context: JsonObject, run?: IAiRunState) => {
+  const message: IAiContextMessage = run ? { context, run } : { context };
+  getClient().post("aiContext", message);
+};
+
+export type AiContextHandler = () => JsonObject | Promise<JsonObject>;
+
+let currentAiContextHandler: AiContextHandler | undefined;
+
+/**
+ * Answers the host's getAiContext requests with the handler's snapshot. Pass nothing to stop answering. A handler
+ * that throws, or returns a context that cannot be posted, sends no answer, and the host's request times out.
+ */
+export const setAiContextHandler = (handler?: AiContextHandler) => {
+  const client = getClient();
+  client.removeListener("getAiContext");
+  currentAiContextHandler = handler;
+  if (handler) {
+    client.addListener("getAiContext", async (request: IGetAiContextMessage) => {
+      try {
+        const context = await handler();
+        // A call whose handler is no longer the registered one (removed, or replaced by another) does not answer.
+        if (currentAiContextHandler !== handler) {
+          return;
+        }
+        const response: IAiContextMessage = { context, hostRequestId: request.hostRequestId };
+        client.post("aiContext", response);
+      } catch {
+        return;
+      }
+    });
+  }
+};
+
+export type StartAiTurnOptions = Omit<IStartAiTurnRequest, "requestId">;
+export type AiTurnStartedResult = Omit<IAiTurnStartedResponse, "requestId">;
+export const defaultAiTurnTimeout = 10000; // ms; covers the host writing the turn, not the reply
+
+/**
+ * Starts a turn in the student's conversation. Always resolves, never rejects: with a turnId when the host
+ * accepted the turn, otherwise with an error. "unavailable" comes back at once outside an iframe, outside runtime
+ * mode, or when the host does not advertise hostFeatures.aiConversation, and after timeoutMs with no answer.
+ */
+export const startAiTurn = (options: StartAiTurnOptions, timeoutMs = defaultAiTurnTimeout) => {
+  const unavailable: AiTurnStartedResult = { error: "unavailable" };
+  if (!inIframe()) {
+    return Promise.resolve(unavailable);
+  }
+  const client = getClient();
+  return new Promise<AiTurnStartedResult>(resolve => {
+    let settled = false;
+    let requestId: number | undefined;
+    const settle = (result: AiTurnStartedResult) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      }
+    };
+    const timer = setTimeout(() => {
+      client.managedState.off("initInteractive", onInit);
+      if (requestId !== undefined) {
+        client.removeListener("aiTurnStarted", requestId);
+      }
+      settle(unavailable);
+    }, timeoutMs);
+    const onInit = () => {
+      client.managedState.off("initInteractive", onInit);
+      if (settled) {
+        return;
+      }
+      const initMessage = client.managedState.initMessage;
+      if (initMessage?.mode !== "runtime" || !initMessage.hostFeatures?.aiConversation) {
+        settle(unavailable);
+        return;
+      }
+      requestId = client.getNextRequestId();
+      const id = requestId;
+      try {
+        const request: IStartAiTurnRequest = { ...options, requestId: id };
+        client.addListener("aiTurnStarted", (response: AiTurnStartedResult) => {
+          if (response.turnId && request.replyTo === "interactive") {
+            client.aiReplies.expect(response.turnId);
+            syncAiReplyReceiver();
+          }
+          settle(response);
+        }, id);
+        client.post("startAiTurn", request);
+      } catch (e) {
+        client.removeListener("aiTurnStarted", id);
+        settle({ error: "failed", message: errorMessage(e, "The turn could not be sent.") });
+      }
+    };
+    if (client.managedState.initMessage) {
+      Promise.resolve().then(onInit);
+    } else {
+      client.managedState.on("initInteractive", onInit);
+    }
+  });
+};
+
+// The phone listener stays while anyone listens or a reply is still owed, so every owed reply is consumed.
+const syncAiReplyReceiver = () => {
+  const client = getClient();
+  const router = client.aiReplies;
+  const wanted = router.hasListeners || router.awaitingReplies;
+  if (wanted && !router.receiving) {
+    client.addListener("aiReply", receiveAiReply);
+  } else if (!wanted && router.receiving) {
+    client.removeListener("aiReply", undefined, receiveAiReply);
+  }
+  router.receiving = wanted;
+};
+
+const receiveAiReply = (reply: IAiReplyMessage) => {
+  getClient().aiReplies.deliver(reply);
+  syncAiReplyReceiver();
+};
+
+export const addAiReplyListener = (listener: AiReplyListener) => {
+  getClient().aiReplies.add(listener);
+  syncAiReplyReceiver();
+};
+
+export const removeAiReplyListener = (listener: AiReplyListener) => {
+  getClient().aiReplies.remove(listener);
+  syncAiReplyReceiver();
+};
+
+/** After an aiReply that carried text, tells the host whether the student was shown it. */
+export const reportAiReplyStatus = (turnId: string, shown: boolean) => {
+  const message: IAiReplyStatusMessage = { turnId, shown };
+  getClient().post("aiReplyStatus", message);
+};
+
+export type AiActionResult = Omit<IAiActionResultMessage, "hostRequestId">;
+
+/**
+ * Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. A
+ * change already applied stays applied, and its applied result is still sent.
+ */
+export interface IAiActionCancellation {
+  readonly canceled: boolean;
+  onCancel: (listener: () => void) => void;
+}
+
+export type AiActionHandler = (
+  request: Omit<IAiActionRequest, "hostRequestId">, cancellation: IAiActionCancellation
+) => AiActionResult | Promise<AiActionResult>;
+
+const createCancellation = () => {
+  let canceled = false;
+  const listeners: Array<() => void> = [];
+  const cancellation: IAiActionCancellation = {
+    get canceled() {
+      return canceled;
+    },
+    onCancel: (listener: () => void) => {
+      if (canceled) {
+        listener();
+      } else {
+        listeners.push(listener);
+      }
+    }
+  };
+  const cancel = () => {
+    if (!canceled) {
+      canceled = true;
+      callEach(listeners);
+    }
+  };
+  return { cancellation, cancel };
+};
+
+/**
+ * Answers the host's aiAction requests. The handler confirms with the student, applies the change, logs it and
+ * returns what changed; a handler that throws answers "failed" with the error's message. A request the host
+ * withdraws with cancelAiAction trips the handler's cancellation; its result is then sent only if it is "applied",
+ * since a change already made cannot be taken back. Pass nothing to stop.
+ */
+export const setAiActionHandler = (handler?: AiActionHandler) => {
+  const client = getClient();
+  client.removeListener("aiAction");
+  client.removeListener("cancelAiAction");
+  // Requests still being handled stay cancelable after their handler is replaced or removed.
+  if (handler || client.aiActionCancels.size > 0) {
+    client.addListener("cancelAiAction", ({ hostRequestId }: ICancelAiActionMessage) => {
+      const cancel = client.aiActionCancels.get(hostRequestId);
+      client.aiActionCancels.delete(hostRequestId);
+      cancel?.();
+    });
+  }
+  if (!handler) {
+    return;
+  }
+  client.addListener("aiAction", async ({ hostRequestId, ...request }: IAiActionRequest) => {
+    const { cancellation, cancel } = createCancellation();
+    client.aiActionCancels.set(hostRequestId, cancel);
+    let result: AiActionResult;
+    try {
+      result = await handler(request, cancellation);
+    } catch (e) {
+      result = { status: "failed", reason: errorMessage(e, "The action failed.") };
+    }
+    client.aiActionCancels.delete(hostRequestId);
+    if (cancellation.canceled && result.status !== "applied") {
+      return;
+    }
+    const response: IAiActionResultMessage = { ...result, hostRequestId };
+    try {
+      client.post("aiActionResult", response);
+    } catch {
+      // An applied change stays applied; only the description of what changed is lost.
+      const fallback: IAiActionResultMessage = result.status === "applied"
+        ? { status: "applied", hostRequestId }
+        : { status: "failed", reason: "The action's result could not be sent.", hostRequestId };
+      try {
+        client.post("aiActionResult", fallback);
+      } catch {
+        return;
+      }
+    }
+  });
 };
