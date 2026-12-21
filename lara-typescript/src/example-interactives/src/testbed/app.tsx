@@ -20,7 +20,9 @@ export const AppComponent: React.FC<Props> = (props) => {
       setSupportedFeatures({
         authoredState: true,
         interactiveState: true,
-        questionGating: true
+        questionGating: true,
+        guidance: true,
+        aiConversation: true
       });
     }
   }, [initMessage]);

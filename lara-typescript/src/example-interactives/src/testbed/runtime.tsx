@@ -5,6 +5,8 @@ import { IRuntimeInitInteractive, getFirebaseJwt, useCustomMessages, ICustomMess
 import { IAuthoredState } from "../types";
 import { DecorateChildren } from "@concord-consortium/text-decorator";
 import { useGlossaryDecoration } from "../use-glossary-decoration";
+import { GuidancePanel } from "./guidance-panel";
+import { AiPanel } from "./ai-panel";
 
 interface Props {
   initMessage: IRuntimeInitInteractive<{}, IAuthoredState>;
@@ -104,6 +106,8 @@ export const RuntimeComponent: React.FC<Props> = ({initMessage}) => {
         </label>
         <div><button onClick={handleUnlockQuestions}>Unlock questions</button></div>
       </fieldset>
+      <GuidancePanel initMessage={initMessage} />
+      <AiPanel initMessage={initMessage} />
       <fieldset>
         <legend>Text Decoration</legend>
         <DecorateChildren decorateOptions={decorateOptions}>

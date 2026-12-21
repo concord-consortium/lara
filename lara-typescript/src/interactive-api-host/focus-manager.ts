@@ -1,4 +1,5 @@
 import { FocusEnterMode, FocusExitMode } from "../interactive-api-shared/types";
+import { IInteractivePhone } from "./interactive-phone";
 
 /**
  * Structurally-compatible mirror of accessibility-tools' FocusMessage / FocusTransport
@@ -21,11 +22,7 @@ export interface FocusTransport {
 }
 
 /** The slice of an iframe-phone ParentEndpoint that FocusManager needs. */
-export interface IFocusPhone {
-  post: (message: string, content?: any) => void;
-  addListener: (message: string, callback: (content?: any) => void) => void;
-  removeListener: (message: string) => void;
-}
+export type IFocusPhone = IInteractivePhone;
 
 /**
  * Adapts an iframe-phone endpoint into a FocusTransport for the iframe-slot.
