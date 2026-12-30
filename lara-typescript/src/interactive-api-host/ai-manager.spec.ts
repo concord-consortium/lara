@@ -405,8 +405,7 @@ describe("AiManager", () => {
       await expect(canceled.result).resolves.toEqual({ status: "canceled" });
     });
 
-    it("reports a late result whatever its status, once, and ignores one from another interactive or after a reload",
-      () => {
+    it("reports any late result once, but not one from another interactive or after a reload", () => {
       const other = new MockPhone();
       ready("b", other);
       const declined = manager.requestAction("a", { name: "setWind", parameters: {} });
