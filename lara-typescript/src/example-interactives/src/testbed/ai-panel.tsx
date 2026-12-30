@@ -14,17 +14,21 @@ interface Props {
 
 const sampleActions = [
   {
-    name: "setSpeed", label: "Set speed", description: "Sets the speed, 0 to 10",
+    name: "setSpeed", label: "Set speed", description: "Sets the speed, 0 to 10", kind: "setting",
     parameters: {
       type: "object", required: ["speed"], properties: { speed: { type: "number", minimum: 0, maximum: 10 } }
     }
   },
-  { name: "reset", label: "Reset", parameters: { type: "object", properties: {} } }
+  { name: "reset", label: "Reset", kind: "command", parameters: { type: "object", properties: {} } }
 ];
+
+// The row's buttons stand in for the interactive's confirmation, which opens once per request.
+const confirmationIdOf = (changeId: string) => `${changeId}-c1`;
 
 interface IPendingAction {
   id: number;
   request: Omit<IAiActionRequest, "hostRequestId">;
+  changeId: string;
   canceled: boolean;
   outcome?: string;
   resolve: (result: AiActionResult) => void;
@@ -92,17 +96,18 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
     setAiActionHandler((request, cancellation: IAiActionCancellation) => {
       log("in", "aiAction", request);
       const id = nextActionId.current++;
+      const changeId = `change-${id}`;
       return new Promise<AiActionResult>(resolve => {
         const settle = (result: AiActionResult) => {
           log("out", "aiActionResult", result);
           setActions(current => current.map(a => a.id === id ? { ...a, outcome: result.status } : a));
           resolve(result);
         };
-        setActions(current => [...current, { id, request, canceled: false, resolve: settle }]);
+        setActions(current => [...current, { id, request, changeId, canceled: false, resolve: settle }]);
         cancellation.onCancel(() => {
           log("in", "cancelAiAction", { canceled: request.name, note: "hostRequestId not exposed to the handler" });
           setActions(current => current.map(a => a.id === id ? { ...a, canceled: true } : a));
-          resolve({ status: "declined" });
+          settle({ status: "declined", changeId, confirmationId: confirmationIdOf(changeId) });
         });
       });
     });
@@ -169,6 +174,7 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
     if (!action) {
       return;
     }
+    const ids = { changeId: action.changeId, confirmationId: confirmationIdOf(action.changeId) };
     if (kind === "applied") {
       let changes;
       try {
@@ -177,13 +183,13 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
         window.alert("The changes are not valid JSON");
         return;
       }
-      action.resolve({ status: "applied", changes });
+      action.resolve({ status: "applied", changes, ...ids });
     } else if (kind === "refused") {
-      action.resolve({ status: "refused", reason: refuseReason });
+      action.resolve({ status: "refused", reason: refuseReason, ...ids });
     } else if (kind === "failed") {
-      action.resolve({ status: "failed", reason: "Failed in the testbed" });
+      action.resolve({ status: "failed", reason: "Failed in the testbed", ...ids });
     } else {
-      action.resolve({ status: "declined" });
+      action.resolve({ status: "declined", ...ids });
     }
   };
 
@@ -271,6 +277,7 @@ export const AiPanel: React.FC<Props> = ({ initMessage }) => {
         return (
           <div key={a.id}>
             {a.request.name} {JSON.stringify(a.request.parameters)}
+            {a.request.label && <span> &ldquo;{a.request.label}&rdquo;</span>}
             {a.canceled && " (canceled)"}{a.outcome && ` (${a.outcome})`}
             {["applied", "declined", "refused", "failed"].map(kind => (
               <button key={kind} data-id={a.id} data-kind={kind} disabled={disabled} onClick={settleAction}>

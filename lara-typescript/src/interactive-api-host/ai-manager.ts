@@ -34,7 +34,8 @@ export interface IAiManagerOptions {
   onRunChange?: (interactiveId: string, run: IAiRunState | undefined) => void;
   // Whether the student was shown a reply this manager sent with text.
   onReplyStatus?: (interactiveId: string, status: IAiReplyStatusMessage) => void;
-  // An action that was applied after the host withdrew it (cancelAction or its timeout), reported with what changed.
+  // The result of an action the host withdrew (cancelAction or its timeout), once: applied with what changed if the
+  // change was made first, otherwise what the interactive did, with confirmationId when its confirmation had opened.
   onLateActionResult?: (interactiveId: string, hostRequestId: string, result: AiActionReport) => void;
 }
 export const defaultAiContextTimeout = 5000;    // ms
@@ -70,7 +71,7 @@ export class AiManager {
   private repliesAwaitingStatus = new Map<string, { interactiveId: string; generation: number }>();
   private contextRequests = new PendingRequests<AiContextResult>();
   private actionRequests = new PendingRequests<AiActionOutcome>();
-  // Withdrawn actions whose interactive may still report them applied, by hostRequestId.
+  // Withdrawn actions whose interactive may still report a result, by hostRequestId.
   private withdrawnActions = new Map<string, string>();
   // Manager-wide, so an id removed and added again never reuses a generation an old turn still holds.
   private nextGeneration = 1;
@@ -181,8 +182,8 @@ export class AiManager {
   }
 
   /**
-   * Withdraws a pending action: the interactive closes its confirmation and applies nothing, unless it already
-   * applied the change, which then arrives through onLateActionResult.
+   * Withdraws a pending action: the interactive closes its confirmation and applies nothing, and any result it still
+   * sends, applied or not, arrives through onLateActionResult.
    */
   public cancelAction(interactiveId: string, hostRequestId: string) {
     const entry = this.interactives.get(interactiveId);
@@ -231,15 +232,19 @@ export class AiManager {
     if (content.changes !== undefined) {
       result.changes = content.changes;
     }
+    if (content.changeId !== undefined) {
+      result.changeId = content.changeId;
+    }
+    if (content.confirmationId !== undefined) {
+      result.confirmationId = content.confirmationId;
+    }
     const { hostRequestId } = content;
     if (this.actionRequests.settle(hostRequestId, result, interactiveId)) {
       return;
     }
     if (this.withdrawnActions.get(hostRequestId) === interactiveId) {
       this.withdrawnActions.delete(hostRequestId);
-      if (result.status === "applied") {
-        this.options.onLateActionResult?.(interactiveId, hostRequestId, result);
-      }
+      this.options.onLateActionResult?.(interactiveId, hostRequestId, result);
     }
   }
 

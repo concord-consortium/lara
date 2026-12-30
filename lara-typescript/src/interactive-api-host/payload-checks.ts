@@ -1,6 +1,7 @@
 import {
-  AiActionStatus, AiRunStateName, GuidanceStepStatus, IAiActionResultMessage, IAiActionsMessage, IAiContextMessage,
-  IAiReplyStatusMessage, IAiRunState, IGuidanceStepStatusMessage, IGuidanceTargetsMessage, IStartAiTurnRequest
+  AiActionKind, AiActionStatus, AiRunStateName, GuidanceStepStatus, IAiActionResultMessage, IAiActionsMessage,
+  IAiContextMessage, IAiReplyStatusMessage, IAiRunState, IGuidanceStepStatusMessage, IGuidanceTargetsMessage,
+  IStartAiTurnRequest
 } from "../interactive-api-shared/types";
 
 // Records keyed by the union, so adding a status to the shared types without adding it here fails to compile.
@@ -8,6 +9,7 @@ const stepStatuses: Record<GuidanceStepStatus, true> = {
   waiting: true, shown: true, completed: true, dismissed: true, cannotShow: true
 };
 const actionStatuses: Record<AiActionStatus, true> = { applied: true, declined: true, refused: true, failed: true };
+const actionKinds: Record<AiActionKind, true> = { setting: true, command: true };
 const runStates: Record<AiRunStateName, true> = { idle: true, running: true, paused: true, ended: true };
 
 const isObject = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -49,7 +51,8 @@ export const isGuidanceStepStatusMessage = (v: unknown): v is IGuidanceStepStatu
 export const isAiActionsMessage = (v: unknown): v is IAiActionsMessage =>
   isObject(v) &&
   isListOf(v.actions, a => isObject(a) && isString(a.name) && isString(a.label) &&
-    isOptionalString(a.description) && isObject(a.parameters)) &&
+    isOptionalString(a.description) && isObject(a.parameters) &&
+    (a.kind === undefined || isKey(actionKinds, a.kind))) &&
   hasUniqueKeys(v.actions, "name");
 
 const isAiRunState = (v: unknown): v is IAiRunState => {
@@ -76,6 +79,7 @@ export const isStartAiTurnRequest = (v: unknown): v is IStartAiTurnRequest =>
 
 export const isAiActionResultMessage = (v: unknown): v is IAiActionResultMessage =>
   isObject(v) && isString(v.hostRequestId) && isKey(actionStatuses, v.status) && isOptionalString(v.reason) &&
+  isOptionalString(v.changeId) && isOptionalString(v.confirmationId) &&
   (v.changes === undefined || isListOf(v.changes, c => isObject(c) && isString(c.field)));
 
 export const isAiReplyStatusMessage = (v: unknown): v is IAiReplyStatusMessage =>

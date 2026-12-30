@@ -817,8 +817,9 @@ export const reportAiReplyStatus = (turnId: string, shown: boolean) => {
 export type AiActionResult = Omit<IAiActionResultMessage, "hostRequestId">;
 
 /**
- * Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. A
- * change already applied stays applied, and its applied result is still sent.
+ * Tells an action handler the host withdrew the request: close any confirmation and do not apply the change. The
+ * handler's result is still sent: applied if the change was already made, otherwise what happened, with the
+ * confirmation's id when it had opened.
  */
 export interface IAiActionCancellation {
   readonly canceled: boolean;
@@ -855,9 +856,10 @@ const createCancellation = () => {
 
 /**
  * Answers the host's aiAction requests. The handler confirms with the student, applies the change, logs it and
- * returns what changed; a handler that throws answers "failed" with the error's message. A request the host
- * withdraws with cancelAiAction trips the handler's cancellation; its result is then sent only if it is "applied",
- * since a change already made cannot be taken back. Pass nothing to stop.
+ * returns what changed; a handler that throws answers "failed" with the error's message and no ids, so a handler
+ * that has opened a confirmation catches its own errors and returns "failed" with its ids. A request the host
+ * withdraws with cancelAiAction trips the handler's cancellation; its result is still sent, so the host learns
+ * whether a change was made or a confirmation had opened. Pass nothing to stop.
  */
 export const setAiActionHandler = (handler?: AiActionHandler) => {
   const client = getClient();
@@ -884,17 +886,18 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
       result = { status: "failed", reason: errorMessage(e, "The action failed.") };
     }
     client.aiActionCancels.delete(hostRequestId);
-    if (cancellation.canceled && result.status !== "applied") {
-      return;
-    }
     const response: IAiActionResultMessage = { ...result, hostRequestId };
     try {
       client.post("aiActionResult", response);
     } catch {
       // An applied change stays applied; only the description of what changed is lost.
+      const ids = {
+        ...(result.changeId !== undefined ? { changeId: result.changeId } : {}),
+        ...(result.confirmationId !== undefined ? { confirmationId: result.confirmationId } : {})
+      };
       const fallback: IAiActionResultMessage = result.status === "applied"
-        ? { status: "applied", hostRequestId }
-        : { status: "failed", reason: "The action's result could not be sent.", hostRequestId };
+        ? { status: "applied", ...ids, hostRequestId }
+        : { status: "failed", reason: "The action's result could not be sent.", ...ids, hostRequestId };
       try {
         client.post("aiActionResult", fallback);
       } catch {

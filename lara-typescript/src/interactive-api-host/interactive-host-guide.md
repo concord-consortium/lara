@@ -182,11 +182,11 @@ message. Names come from `IRuntimeClientMessage` / `IRuntimeServerMessage` in
 | `log` | A logging event to forward to your analytics. |
 | `guidanceTargets` | Guidance: the full list of controls a step may point at, each with an id, a label and whether it is visible now. Replaces the previous list. |
 | `guidanceStepStatus` | Guidance: a step's status, keyed by the `stepId` you sent: `waiting` (accepted, drawn later), `shown`, `completed`, `dismissed` (with a reason when the interactive closed it itself, e.g. `replaced`), or `cannotShow` with a reason. |
-| `aiActions` | AI: the actions the tutor may ask for, each with a name, a label and a JSON Schema for its parameters. Replaces the previous list. |
+| `aiActions` | AI: the actions the tutor may ask for, each with a name, a label, a JSON Schema for its parameters and optionally a `kind`. Replaces the previous list. |
 | `aiContext` | AI: the interactive's context, optionally with its run state; pushed when it changes, or the answer to `getAiContext` (then it carries your `hostRequestId`). |
 | `startAiTurn` | AI: the student asked something from inside the interactive. Carries a numeric `requestId`, optional text (absent or empty when there is no learner text, as for a help button), the `targetId` of the control it came from, `replyTo` (`interactive` or `chat`) and optional `context`, which also replaces the pushed context; answer with `aiTurnStarted`. |
 | `aiReplyStatus` | AI: after an `aiReply` with text, whether the student was shown it. |
-| `aiActionResult` | AI: the answer to `aiAction`, keyed by your `hostRequestId`: `applied` with the changes made, `declined`, `refused` or `failed`. |
+| `aiActionResult` | AI: the answer to `aiAction`, keyed by your `hostRequestId`: `applied` with the changes made, `declined`, `refused` or `failed`. It may carry the interactive's `changeId`, and `confirmationId` when its confirmation opened. On a status other than `applied`, `changes` lists what the confirmation showed (or would have shown). |
 
 ### Host → interactive (you `post`)
 
@@ -212,8 +212,8 @@ message. Names come from `IRuntimeClientMessage` / `IRuntimeServerMessage` in
 | `getAiContext` | AI: ask for a context snapshot, keyed by a `hostRequestId`; answered by `aiContext`. |
 | `aiTurnStarted` | AI: the answer to `startAiTurn`, carrying its `requestId` and either a `turnId` or an error (`unavailable`, `refused`, `failed`). |
 | `aiReply` | AI: the reply to a turn started with `replyTo: "interactive"`, keyed by `turnId`: text, `noReply` (the tutor stayed silent), or an error (`failed`, `timeout`). |
-| `aiAction` | AI: ask the interactive to apply one of its declared actions, keyed by a `hostRequestId`; answered by `aiActionResult`. |
-| `cancelAiAction` | AI: withdraw a pending `aiAction`, keyed by its `hostRequestId`; the interactive closes any confirmation and applies nothing, and sends no `aiActionResult` unless it had already applied the change, when it still sends `applied`. |
+| `aiAction` | AI: ask the interactive to apply one of its declared actions, keyed by a `hostRequestId`; answered by `aiActionResult`. It may carry the tutor's `label` for the interactive's confirmation. |
+| `cancelAiAction` | AI: withdraw a pending `aiAction`, keyed by its `hostRequestId`; the interactive closes any confirmation and applies nothing, and still sends its `aiActionResult`: `applied` if it had already made the change, otherwise what happened, with `confirmationId` when its confirmation had opened. |
 
 Each message's payload has a named interface in `types.ts` (e.g. `IHintRequest`,
 `IShowModal`, `IAttachmentUrlRequest`, `IJobInfo`). Requests the interactive starts are
@@ -260,7 +260,7 @@ by hand.
 | **Jobs** (long-running async tasks) | Handle `createJob`/`cancelJob`, push `jobInfo` updates. | `JobManager` + implement the `IJobExecutor` interface (see AP's `firebase-job-executor.ts`). |
 | **Accessibility focus** (keyboard focus crossing the iframe boundary) | Exchange `focusEnter`/`focusExit`. | `FocusManager`, `FocusTransport`. |
 | **Guidance** (targets, highlights and tours inside interactives) | Track each interactive's `guidanceTargets`, post `showGuidanceStep`, follow its `guidanceStepStatus`, and post `endGuidanceStep` when you replace or time out a step. | `GuidanceManager` for single steps (`showStep` returns the step's `stepId`, a `result` promise for whether it was shown and a `finished` promise for how it ended; `endStep` takes it down), and `GuidanceTourRunner` for tours across your UI and several interactives. Advertise `hostFeatures.guidance`, and show steps only in interactives whose `supportedFeatures` set `guidance`: forward that flag with `setSupported()` from your own `supportedFeatures` listener, since iframe-phone keeps one listener per message. Call `addInteractive` on each `hello` (see below). Pass `onTargetsChange` and `onStepStatus` to follow targets and step statuses (`onTargetsChange` is called with `[]` when an interactive that had declared targets reloads or is removed). |
-| **AI conversation** (context, turns, replies and actions) | Track `aiActions` and `aiContext`, answer `startAiTurn` with `aiTurnStarted`, send `aiReply` for each turn with `replyTo: "interactive"` and read its `aiReplyStatus`, pair `aiAction` with `aiActionResult` by `hostRequestId`, and send `cancelAiAction` to withdraw one. | `AiManager`: pass `onTurnRequest` to decide where a turn goes and return its `turnId` or an error (without `onTurnRequest`, every turn is answered `unavailable`), then call `sendReply` for turns with `replyTo: "interactive"`. Ask with `requestContext` and `requestAction`, and withdraw an action with `cancelAction`. Pass `onActionsChange`, `onContextChange`, `onRunChange` and `onReplyStatus` to follow declarations, run state and reply reports, and `onLateActionResult` to hear about an action applied after you withdrew it (the first three are called with `[]` or `undefined` when an interactive that had reported them reloads or is removed). `sendReply` returns false until the manager has posted `aiTurnStarted`, a few microtasks after your handler returns, so send a reply only after your handler has returned: one already in hand goes from a task scheduled as the handler returns (for example `setTimeout`), never one that can run while an async handler is still awaiting. Advertise `hostFeatures.aiConversation`, forward `supportedFeatures.aiConversation` with `setSupported()`, and call `addInteractive` on each `hello` (see below). `hostFeatures.aiConversation` means you speak these messages; whether a tutor is available is answered per turn (`aiTurnStarted` with `error: "unavailable"`). |
+| **AI conversation** (context, turns, replies and actions) | Track `aiActions` and `aiContext`, answer `startAiTurn` with `aiTurnStarted`, send `aiReply` for each turn with `replyTo: "interactive"` and read its `aiReplyStatus`, pair `aiAction` with `aiActionResult` by `hostRequestId`, and send `cancelAiAction` to withdraw one. | `AiManager`: pass `onTurnRequest` to decide where a turn goes and return its `turnId` or an error (without `onTurnRequest`, every turn is answered `unavailable`), then call `sendReply` for turns with `replyTo: "interactive"`. Ask with `requestContext` and `requestAction`, and withdraw an action with `cancelAction`. Pass `onActionsChange`, `onContextChange`, `onRunChange` and `onReplyStatus` to follow declarations, run state and reply reports, and `onLateActionResult` to hear the result of an action you withdrew (the first three are called with `[]` or `undefined` when an interactive that had reported them reloads or is removed). `sendReply` returns false until the manager has posted `aiTurnStarted`, a few microtasks after your handler returns, so send a reply only after your handler has returned: one already in hand goes from a task scheduled as the handler returns (for example `setTimeout`), never one that can run while an async handler is still awaiting. Advertise `hostFeatures.aiConversation`, forward `supportedFeatures.aiConversation` with `setSupported()`, and call `addInteractive` on each `hello` (see below). `hostFeatures.aiConversation` means you speak these messages; whether a tutor is available is answered per turn (`aiTurnStarted` with `error: "unavailable"`). |
 | **Modals / lightboxes / alerts** | Handle `showModal`/`closeModal` and render host chrome. | None (host UI concern) |
 
 Advertise support via `supportedFeatures` (from the interactive) and `hostFeatures`
@@ -331,7 +331,7 @@ if it declared actions, `aiAction`.
 | `aiReplyStatus` | I to H | `IAiReplyStatusMessage` | One-way; after an `aiReply` that carried text, whether the student was shown it |
 | `aiAction` | H to I | `IAiActionRequest` | Request; answered by `aiActionResult` with the same `hostRequestId` |
 | `aiActionResult` | I to H | `IAiActionResultMessage` | Answer to `aiAction` |
-| `cancelAiAction` | H to I | `ICancelAiActionMessage` | One-way; withdraws a pending `aiAction`; only an `applied` result can still follow |
+| `cancelAiAction` | H to I | `ICancelAiActionMessage` | One-way; withdraws a pending `aiAction`, whose result still follows |
 
 Host-side outcomes, returned by the library's managers and never sent on the wire: a
 step, context request or action request that gets no answer settles as `timeout`; one
@@ -340,8 +340,8 @@ matching `supportedFeatures` flag as `unsupported`, without being posted; a step
 host ended or replaced before it was shown as `ended`; an action the host withdrew as
 `canceled`; one the manager could not send at all (the phone's `post` threw, for
 example for content that cannot be cloned) as `sendFailed`, without waiting for a
-timeout. An action applied after it was withdrawn settles nothing more: the
-`AiManager` passes its `applied` result to `onLateActionResult`. A step naming a target the interactive has not declared settles as
+timeout. The result of an action withdrawn before it answered settles nothing more:
+the `AiManager` passes it to `onLateActionResult`. A step naming a target the interactive has not declared settles as
 `cannotShow` with reason `unknownTarget`, and an action it has not declared as `refused`
 with reason `undeclared`, neither of them posted.
 
@@ -391,23 +391,38 @@ with reason `undeclared`, neither of them posted.
 - **Actions.** Confirming with the student, validating the parameters against the
   declared schema, and logging assisted changes are the interactive's job; the library
   does not validate parameters. After `cancelAiAction` the interactive closes any
-  confirmation and applies nothing. If it had already applied the change, it still
-  sends `applied`, since the change cannot be taken back; it sends no other result
-  after a cancel. An `applied` result names what changed in `changes` when it can,
-  but may leave it out (for example when the details cannot be sent). So `canceled`
-  and `timeout` do not by themselves mean nothing changed: pass `onLateActionResult`
-  to hear about such changes. It hears only results that arrive before the
-  interactive reloads or is removed, so it is not a record of every change.
+  confirmation, applies nothing, and still sends its result: `applied` if it had
+  already made the change, since that cannot be taken back, otherwise what happened,
+  with its `confirmationId` when the confirmation had opened. A result the student
+  gave just as the host withdrew the request can arrive after the cancel too. An
+  interactive on `lara-interactive-api` 1.16.0 or earlier sends only `applied` after a
+  cancel. An `applied` result names what changed in `changes` when it can, but may
+  leave it out (for example when the details cannot be sent). So `canceled` and
+  `timeout` do not by themselves mean nothing changed: pass `onLateActionResult` to
+  hear these results. It hears only results that arrive before the interactive reloads
+  or is removed, so it is not a record of every change.
+- **Setting changes.** A declaration may carry `kind`, `setting` or `command`, so a
+  host can tell an interactive's settings from its other actions. A request may carry
+  `label`, the tutor's question for the confirmation. A result may carry `changeId`,
+  the interactive's id for the attempt, and `confirmationId`, the id of the
+  confirmation the student last saw, which is present only when a confirmation opened:
+  from an interactive that sends `confirmationId`, a result without it was never shown
+  to the student, unless it is a `failed` result for a handler that threw, which the
+  client sends without ids. On a result that is not `applied`, `changes` lists what
+  the confirmation showed (or would have shown), so a host can record the change that
+  was attempted. All four are optional, and an interactive or host that leaves them
+  out behaves as before.
 - **Run state.** An interactive with simulation runs reports `run` on `aiContext`
   whenever its run changes: `{state: "idle"}`, or `running`, `paused` or `ended` with
   a non-empty `runId` (`ended` may add `endReason`). The host keeps the latest
   reported `run` until the interactive reloads or is removed (a push without `run`
   leaves it as it was) and reads run state only from it, never from the interactive's
   logs, which cannot tell a new run from a resume.
-- **Untrusted text.** Target labels, action names and descriptions, parameter schemas
-  and context come from the interactive's page. The managers check only their shape
-  and drop a malformed message without notifying you; a backend that puts them in a
-  prompt treats them as untrusted data, as it does student text.
+- **Untrusted text.** Target labels, action names and descriptions, parameter schemas,
+  context and a result's ids come from the interactive's page. The managers check only
+  their shape and drop a malformed message without notifying you; a backend that puts
+  them in a prompt treats them as untrusted data, as it does student text. A request's
+  `label` comes from the tutor; an interactive shows it as text, never as markup.
 - **Managers' data is read-only.** The targets, actions, context and run state the
   managers return or pass to callbacks are the ones they store and check requests
   against, and the tour runner reads each step when it shows it. Treat them as
