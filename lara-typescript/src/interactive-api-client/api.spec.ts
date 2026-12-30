@@ -951,6 +951,19 @@ describe("api", () => {
       ]);
     });
 
+    it("passes a request's label to the handler and a result's ids to the host", async () => {
+      const handler = jest.fn(() => ({ status: "declined" as const, changeId: "c1", confirmationId: "c1-c1" }));
+      api.setAiActionHandler(handler);
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h1", name: "setWind", parameters: {}, label: "Raise the wind?" }
+      });
+      await flush();
+      expect((handler.mock.calls[0] as any[])[0])
+        .toEqual({ name: "setWind", parameters: {}, label: "Raise the wind?" });
+      expect(postedOfType("aiActionResult")).toEqual([{ type: "aiActionResult",
+        content: { status: "declined", changeId: "c1", confirmationId: "c1-c1", hostRequestId: "h1" } }]);
+    });
+
     it("stops answering aiAction and cancelAiAction when the handler is removed", async () => {
       const handler = jest.fn(() => ({ status: "declined" as const }));
       api.setAiActionHandler(handler);
@@ -1189,22 +1202,29 @@ describe("api", () => {
       });
       const { rejections, stop } = catchRejections();
       api.setAiActionHandler(request => request.name === "apply"
-        ? { status: "applied", changes: [{ field: "wind", from: 1, to: () => 3 }] }
-        : { status: "refused", reason: "bad" });
+        ? { status: "applied", changes: [{ field: "wind", from: 1, to: () => 3 }], changeId: "c1" }
+        : request.name === "refuseShown"
+          ? { status: "refused", reason: "bad", changeId: "c3", confirmationId: "c3-c1" }
+          : { status: "refused", reason: "bad" });
       mockedPhone.fakeServerMessage({
         type: "aiAction", content: { hostRequestId: "h1", name: "apply", parameters: {} }
       });
       mockedPhone.fakeServerMessage({
         type: "aiAction", content: { hostRequestId: "h2", name: "refuse", parameters: {} }
       });
+      mockedPhone.fakeServerMessage({
+        type: "aiAction", content: { hostRequestId: "h3", name: "refuseShown", parameters: {} }
+      });
       await flush();
       await waitForRejections();
       stop();
       failing.mockRestore();
       expect(postedOfType("aiActionResult")).toEqual([
-        { type: "aiActionResult", content: { status: "applied", hostRequestId: "h1" } },
+        { type: "aiActionResult", content: { status: "applied", changeId: "c1", hostRequestId: "h1" } },
         { type: "aiActionResult",
-          content: { status: "failed", reason: "The action's result could not be sent.", hostRequestId: "h2" } }
+          content: { status: "failed", reason: "The action's result could not be sent.", hostRequestId: "h2" } },
+        { type: "aiActionResult", content: { status: "failed", reason: "The action's result could not be sent.",
+          changeId: "c3", confirmationId: "c3-c1", hostRequestId: "h3" } }
       ]);
       expect(rejections).toEqual([]);
     });

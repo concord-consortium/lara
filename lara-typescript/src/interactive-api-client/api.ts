@@ -892,9 +892,13 @@ export const setAiActionHandler = (handler?: AiActionHandler) => {
       client.post("aiActionResult", response);
     } catch {
       // An applied change stays applied; only the description of what changed is lost.
+      const ids = {
+        ...(result.changeId !== undefined ? { changeId: result.changeId } : {}),
+        ...(result.confirmationId !== undefined ? { confirmationId: result.confirmationId } : {})
+      };
       const fallback: IAiActionResultMessage = result.status === "applied"
-        ? { status: "applied", hostRequestId }
-        : { status: "failed", reason: "The action's result could not be sent.", hostRequestId };
+        ? { status: "applied", ...ids, hostRequestId }
+        : { status: "failed", reason: "The action's result could not be sent.", ...ids, hostRequestId };
       try {
         client.post("aiActionResult", fallback);
       } catch {
