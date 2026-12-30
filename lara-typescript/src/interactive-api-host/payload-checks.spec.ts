@@ -48,7 +48,11 @@ describe("payload checks", () => {
 
   it("checks aiActions", () => {
     const action = { name: "setWind", label: "Set wind", description: "Sets the wind", parameters: { type: "object" } };
-    expectRows(isAiActionsMessage, [{ actions: [action] }, { actions: [] }], [
+    expectRows(isAiActionsMessage, [
+      { actions: [action] },
+      { actions: [] },
+      { actions: [{ ...action, kind: "setting" }, { ...action, name: "start", kind: "command" }] }
+    ], [
       ["actions missing", {}],
       ["actions as an object", { actions: { setWind: action } }],
       ["name missing", { actions: [{ ...action, name: undefined }] }],
@@ -56,6 +60,7 @@ describe("payload checks", () => {
       ["description a number", { actions: [{ ...action, description: 1 }] }],
       ["parameters missing", { actions: [{ ...action, parameters: undefined }] }],
       ["parameters an array", { actions: [{ ...action, parameters: [] }] }],
+      ["kind out of list", { actions: [{ ...action, kind: "toggle" }] }],
       ["duplicate names", { actions: [action, { ...action, label: "Other" }] }],
       ["a hole", { actions: [ , action] }],
       ["duplicate __proto__ names", JSON.parse(
@@ -120,11 +125,14 @@ describe("payload checks", () => {
       result,
       { hostRequestId: "h1", status: "declined" },
       { hostRequestId: "h1", status: "refused", reason: "running" },
-      { hostRequestId: "h1", status: "failed" }
+      { hostRequestId: "h1", status: "failed" },
+      { hostRequestId: "h1", status: "declined", changeId: "c", confirmationId: "c-c1" }
     ], [
       ["hostRequestId missing", { status: "applied" }],
       ["status out of list", { hostRequestId: "h1", status: "done" }],
       ["reason a number", { hostRequestId: "h1", status: "refused", reason: 1 }],
+      ["changeId a number", { ...result, changeId: 1 }],
+      ["confirmationId a number", { ...result, confirmationId: 1 }],
       ["changes as an object", { ...result, changes: { wind: 3 } }],
       ["change without a field", { ...result, changes: [{ to: 3 }] }],
       ["a hole in changes", { ...result, changes: [ , { field: "wind" }] }]

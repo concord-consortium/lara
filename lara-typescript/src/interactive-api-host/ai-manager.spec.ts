@@ -89,6 +89,25 @@ describe("AiManager", () => {
     expect(Object.keys(result)).toEqual(["status"]);
   });
 
+  it("passes the host a result's changeId and confirmationId", async () => {
+    manager = new AiManager();
+    ready();
+    const action = manager.requestAction("a", { name: "setWind", parameters: {} });
+    phone.fakeMessage("aiActionResult",
+      { hostRequestId: action.hostRequestId, status: "declined", changeId: "c1", confirmationId: "c1-c1", x: 1 });
+    await expect(action.result).resolves.toEqual({ status: "declined", changeId: "c1", confirmationId: "c1-c1" });
+  });
+
+  it("posts a request's label and keeps a declaration's kind", () => {
+    manager = new AiManager({ onActionsChange });
+    ready();
+    const setting = { ...setWind, kind: "setting" };
+    phone.fakeMessage("aiActions", { actions: [setting] });
+    expect(manager.getActions("a")).toEqual([setting]);
+    manager.requestAction("a", { name: "setWind", parameters: {}, label: "Raise the wind?" });
+    expect(phone.postsOf("aiAction")[0].content).toEqual(expect.objectContaining({ label: "Raise the wind?" }));
+  });
+
   it("registers no listeners when a reset callback removes the interactive during a reload", async () => {
     for (const reset of ["actions", "context", "run"]) {
       const onTurnRequest = jest.fn(() => ({ turnId: "t1" }));
@@ -377,10 +396,11 @@ describe("AiManager", () => {
       await expect(timedOut.result).resolves.toEqual({ status: "timeout" });
       phone.fakeMessage("aiActionResult", { hostRequestId: canceled.hostRequestId, status: "applied", changes });
       phone.fakeMessage("aiActionResult", { hostRequestId: canceled.hostRequestId, status: "applied", changes });
-      phone.fakeMessage("aiActionResult", { hostRequestId: timedOut.hostRequestId, status: "applied" });
+      phone.fakeMessage("aiActionResult",
+        { hostRequestId: timedOut.hostRequestId, status: "applied", changeId: "c2", confirmationId: "c2-c1" });
       expect(onLateActionResult.mock.calls).toEqual([
         ["a", canceled.hostRequestId, { status: "applied", changes }],
-        ["a", timedOut.hostRequestId, { status: "applied" }]
+        ["a", timedOut.hostRequestId, { status: "applied", changeId: "c2", confirmationId: "c2-c1" }]
       ]);
       await expect(canceled.result).resolves.toEqual({ status: "canceled" });
     });

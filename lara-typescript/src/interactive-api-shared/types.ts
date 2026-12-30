@@ -837,6 +837,8 @@ export interface IEndGuidanceStepMessage {
 // JSON-serializable values only; `any` so interface-typed values are accepted.
 export type JsonObject = Record<string, any>;
 
+export type AiActionKind = "setting" | "command";
+
 export interface IAiActionDeclaration {
   // Unique within the interactive, e.g. "setWind".
   name: string;
@@ -846,6 +848,8 @@ export interface IAiActionDeclaration {
   description?: string;
   // A JSON Schema ({ type: "object", properties, required }) for the parameters object.
   parameters: JsonObject;
+  // "setting" changes one of the interactive's settings; "command" does anything else, such as starting a run.
+  kind?: AiActionKind;
 }
 
 export interface IAiActionsMessage {
@@ -926,6 +930,8 @@ export interface IAiActionRequest {
   parameters: Record<string, unknown>;
   // The turn that produced the request, when there is one.
   turnId?: string;
+  // The tutor's question for the interactive's confirmation, when the tutor wrote one.
+  label?: string;
 }
 
 export interface IAiActionChange {
@@ -940,10 +946,15 @@ export type AiActionStatus = "applied" | "declined" | "refused" | "failed";
 export interface IAiActionResultMessage {
   hostRequestId: string;
   status: AiActionStatus;
-  // For applied: what changed.
+  // For applied: what changed. Otherwise, when the interactive reached its confirmation: the changes it showed (or
+  // would have shown).
   changes?: IAiActionChange[];
   // For refused or failed: why, for the tutor.
   reason?: string;
+  // The interactive's id for this attempt.
+  changeId?: string;
+  // The confirmation the student last saw for this request; absent when no confirmation opened.
+  confirmationId?: string;
 }
 
 export interface ICancelAiActionMessage {

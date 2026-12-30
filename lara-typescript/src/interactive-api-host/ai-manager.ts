@@ -231,6 +231,12 @@ export class AiManager {
     if (content.changes !== undefined) {
       result.changes = content.changes;
     }
+    if (content.changeId !== undefined) {
+      result.changeId = content.changeId;
+    }
+    if (content.confirmationId !== undefined) {
+      result.confirmationId = content.confirmationId;
+    }
     const { hostRequestId } = content;
     if (this.actionRequests.settle(hostRequestId, result, interactiveId)) {
       return;
