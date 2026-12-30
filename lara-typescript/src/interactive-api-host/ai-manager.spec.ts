@@ -379,7 +379,7 @@ describe("AiManager", () => {
     });
   });
 
-  describe("late applied results", () => {
+  describe("late results", () => {
     let onLateActionResult: jest.Mock;
     beforeEach(() => {
       onLateActionResult = jest.fn();
@@ -405,7 +405,8 @@ describe("AiManager", () => {
       await expect(canceled.result).resolves.toEqual({ status: "canceled" });
     });
 
-    it("ignores a late result that was not applied, one from another interactive, and one after a reload", () => {
+    it("reports a late result whatever its status, once, and ignores one from another interactive or after a reload",
+      () => {
       const other = new MockPhone();
       ready("b", other);
       const declined = manager.requestAction("a", { name: "setWind", parameters: {} });
@@ -419,7 +420,7 @@ describe("AiManager", () => {
       manager.cancelAction("a", reloaded.hostRequestId);
       ready();
       phone.fakeMessage("aiActionResult", { hostRequestId: reloaded.hostRequestId, status: "applied" });
-      expect(onLateActionResult).not.toHaveBeenCalled();
+      expect(onLateActionResult.mock.calls).toEqual([["a", declined.hostRequestId, { status: "declined" }]]);
     });
 
     it("does not report a result that settles a pending request", () => {

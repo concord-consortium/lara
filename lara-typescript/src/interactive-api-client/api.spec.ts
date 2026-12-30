@@ -996,10 +996,12 @@ describe("api", () => {
       expect(onCancel).toHaveBeenCalledTimes(1);
       finish({ status: "declined" });
       await flush();
-      expect(postedOfType("aiActionResult")).toEqual([]);
+      expect(postedOfType("aiActionResult")).toEqual([
+        { type: "aiActionResult", content: { status: "declined", hostRequestId: "h1" } }
+      ]);
     });
 
-    it("trips a pending action's cancellation and sends no result unless it was applied", async () => {
+    it("trips a pending action's cancellation and still sends its result", async () => {
       let finish: (result: api.AiActionResult) => void = () => undefined;
       const cancellations: api.IAiActionCancellation[] = [];
       const onCancel = jest.fn();
@@ -1032,11 +1034,12 @@ describe("api", () => {
       cancellations[1].onCancel(late);
       expect(late).toHaveBeenCalledTimes(1);
 
-      finish({ status: "declined" });
+      finish({ status: "declined", confirmationId: "h1-c1" });
       await flush();
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(postedOfType("aiActionResult")).toEqual([
-        { type: "aiActionResult", content: { status: "declined", hostRequestId: "h0" } }
+        { type: "aiActionResult", content: { status: "declined", hostRequestId: "h0" } },
+        { type: "aiActionResult", content: { status: "declined", confirmationId: "h1-c1", hostRequestId: "h1" } }
       ]);
     });
 
