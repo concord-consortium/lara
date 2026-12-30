@@ -405,9 +405,10 @@ with reason `undeclared`, neither of them posted.
   host can tell an interactive's settings from its other actions. A request may carry
   `label`, the tutor's question for the confirmation. A result may carry `changeId`,
   the interactive's id for the attempt, and `confirmationId`, the id of the
-  confirmation the student last saw, which is present only when a confirmation
-  opened: from an interactive that sends `confirmationId`, a result without it was
-  never shown to the student. On a result that is not `applied`, `changes` lists what
+  confirmation the student last saw, which is present only when a confirmation opened:
+  from an interactive that sends `confirmationId`, a result without it was never shown
+  to the student, unless it is a `failed` result for a handler that threw, which the
+  client sends without ids. On a result that is not `applied`, `changes` lists what
   the confirmation showed (or would have shown), so a host can record the change that
   was attempted. All four are optional, and an interactive or host that leaves them
   out behaves as before.

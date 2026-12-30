@@ -856,7 +856,8 @@ const createCancellation = () => {
 
 /**
  * Answers the host's aiAction requests. The handler confirms with the student, applies the change, logs it and
- * returns what changed; a handler that throws answers "failed" with the error's message. A request the host
+ * returns what changed; a handler that throws answers "failed" with the error's message and no ids, so a handler
+ * that has opened a confirmation catches its own errors and returns "failed" with its ids. A request the host
  * withdraws with cancelAiAction trips the handler's cancellation; its result is still sent, so the host learns
  * whether a change was made or a confirmation had opened. Pass nothing to stop.
  */
